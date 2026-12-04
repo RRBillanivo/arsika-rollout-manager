@@ -3,6 +3,12 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.6.5] — 2026-12-05
+
+### Changed
+- **The activity log is shown 10 entries per page**, on both tabs (actions and sign-ins), with the same page buttons as
+  the versions, history and backups of a site. Each tab keeps its page. The agent is unchanged (1.6.1).
+
 ## [1.6.4] — 2026-11-26
 
 ### Fixed

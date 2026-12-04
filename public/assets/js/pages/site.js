@@ -4,7 +4,7 @@
 import { del, get, post, put, sendBytes } from '../core/api.js';
 import { t, tList } from '../core/i18n.js';
 import { attachPasswordToggles, clearErrors, duration, esc, formatBytes, formatDate, formatDateTime, formDialog, icon, showErrors, toast } from '../core/ui.js';
-import { actionDialog, checkbox, healthBadge, jobStatusBadge, jobType, localizeFields, passwordField, startJob, stateBadge, versionPill } from './shared/bits.js';
+import { actionDialog, checkbox, healthBadge, jobStatusBadge, jobType, localizeFields, pager, passwordField, startJob, stateBadge, versionPill } from './shared/bits.js';
 import { attachSiteForm, readSiteForm, siteFormHtml } from './shared/site-form.js';
 import { serverBadge } from './overview.js';
 
@@ -152,23 +152,9 @@ function releaseItem(site, release) {
 
 const PER_PAGE = 5;
 
-/** Page buttons for ``count`` items (none for 5 or fewer): all of up to 7 pages, else the first, the last and the
- * pages next to the current one, e.g. 1 … 9 10 11 … 20. */
-function pager(count, page) {
-  const pages = Math.ceil(count / PER_PAGE);
-  if (pages < 2) return '';
-  const shown = Array.from({ length: pages }, (_, i) => i + 1)
-    .filter((n) => pages <= 7 || n === 1 || n === pages || Math.abs(n - page) <= 1);
-  const buttons = shown.map((n, i) => (n - (shown[i - 1] || 0) > 1 ? '<span class="pager__gap" aria-hidden="true">…</span>' : '')
-    + (n === page
-      ? `<button type="button" class="tabs__item tabs__item--active" aria-current="page" data-page="${n}">${n}</button>`
-      : `<button type="button" class="tabs__item" data-page="${n}">${n}</button>`));
-  return `<nav class="tabs pager" aria-label="${t('common.pages')}">${buttons.join('')}</nav>`;
-}
-
 /** ``items`` (newest first) 5 at a time in ``box``: html(the items of one page), then the page buttons. */
 function paginate(box, items, html) {
-  const show = (page) => { box.innerHTML = html(items.slice((page - 1) * PER_PAGE, page * PER_PAGE)) + pager(items.length, page); };
+  const show = (page) => { box.innerHTML = html(items.slice((page - 1) * PER_PAGE, page * PER_PAGE)) + pager(items.length, page, PER_PAGE); };
   show(1);
   box.addEventListener('click', (e) => {
     const button = e.target.closest('[data-page]');

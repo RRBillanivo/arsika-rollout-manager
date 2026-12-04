@@ -70,3 +70,17 @@ export function localizeFields(error) {
 export function checkbox(name, label, checked) {
   return `<label class="checkbox"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
 }
+
+/** Page buttons for ``count`` items shown ``perPage`` at a time (none for one page): all of up to 7 pages, else the
+ * first, the last and the pages next to the current one, e.g. 1 … 9 10 11 … 20. */
+export function pager(count, page, perPage) {
+  const pages = Math.ceil(count / perPage);
+  if (pages < 2) return '';
+  const shown = Array.from({ length: pages }, (_, i) => i + 1)
+    .filter((n) => pages <= 7 || n === 1 || n === pages || Math.abs(n - page) <= 1);
+  const buttons = shown.map((n, i) => (n - (shown[i - 1] || 0) > 1 ? '<span class="pager__gap" aria-hidden="true">…</span>' : '')
+    + (n === page
+      ? `<button type="button" class="tabs__item tabs__item--active" aria-current="page" data-page="${n}">${n}</button>`
+      : `<button type="button" class="tabs__item" data-page="${n}">${n}</button>`));
+  return `<nav class="tabs pager" aria-label="${t('common.pages')}">${buttons.join('')}</nav>`;
+}
