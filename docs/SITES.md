@@ -27,6 +27,7 @@ the dashboard controls more than one) and the kind of site:
 | Anemia Web 3.x | files | asset `anemia_web_v*.zip` | `.env`, `storage/` | `public` → `current/public` | `preset:anemia-web` (Python environment, `db:check`, model self-test; systemd unit `anemia-engine`); `https://{domain}/api/v1/app` contains `"version":"{version}"` |
 | PHP application | files | asset | `.env`, `storage/` | `public` → `current/public` | `https://{domain}/` |
 | Static site | files | asset | – | `public` → `current` | `https://{domain}/` |
+| Laravel Rust | files | asset with the compiled program | `.env`, `storage/` | `public` → `current/public` | `preset:laravel-rust` (`migrate --force`; systemd unit `laravel-rust-<site>`, see [below](#laravel-rust)); `http://{domain}/up` checked on this server |
 | Docker Compose: build | compose | source code | `.env` | – | images built from the release; `https://{domain}/` |
 | Docker Compose: images | compose | source code | `.env` | – | images pulled from a registry; `https://{domain}/` |
 | Hosting: static site or built files | hosting | asset | – | release folder `.` or e.g. `dist` | no database |
@@ -138,6 +139,71 @@ Each backup holds what is configured, with SHA-256 checksums in `manifest.json`:
 A restore verifies the checksums, puts the files back (the replaced ones are kept until the site is healthy), stops the
 containers using a restored volume while it is replaced, imports the database, then runs the activation steps and the
 health check. A safety backup of the current state is made first (on by default).
+
+## Laravel Rust
+
+A [Laravel Rust](https://github.com/laravel/rust) application is one compiled program that serves HTTP itself, so it
+needs a full server (not a hosting): a systemd unit keeps it running and the web server forwards the domain to it.
+
+**The release zip** holds the Linux program at its top level (`target/release/<name>` of `cargo build --release`, any
+name) next to `public/` (with `public/build/` from `npm run build`), `resources/views/`, `storage/` (its empty folders)
+and, with server-side rendering, `bootstrap/ssr/`. Build it on the same or an older Linux than the server: a program
+built on a newer one stops with `GLIBC_x.y not found`. Example workflow for the application's repository
+(`.github/workflows/release.yml`; a tag `vX.Y.Z` publishes the release with `app-vX.Y.Z.zip`):
+
+```yaml
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04          # glibc 2.35: runs on Ubuntu 22.04+, Debian 12+
+    steps:
+      - run: apt-get update && apt-get install -y build-essential pkg-config curl ca-certificates git zip
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+      - run: cargo build --release
+      - name: Package
+        run: |
+          bin=$(find target/release -maxdepth 1 -type f -executable | head -n1)
+          mkdir -p dist/app/resources
+          cp "$bin" dist/app/
+          cp -r public storage dist/app/
+          cp -r resources/views dist/app/resources/
+          [ ! -d bootstrap/ssr ] || cp -r --parents bootstrap/ssr dist/app/
+          (cd dist && zip -qr "../app-$GITHUB_REF_NAME.zip" app)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: app-*.zip
+```
+
+**The site**: Add site → *Full server* → **Laravel Rust**, asset pattern `app-v*.zip`. Before the first deploy:
+
+1. `shared/.env` with at least `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY` (`./<program> key:generate --show`),
+   `APP_URL`, `SERVER_PORT` (a free port per site, e.g. `8001`; the program listens on `127.0.0.1` by default) and
+   `DATABASE_URL` (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password
+   percent-encoded, `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`). Make the file readable by the
+   web server user only.
+2. A web site for the domain (aaPanel: PHP *Static*, Running directory `/public`) with a **reverse proxy** to
+   `http://127.0.0.1:<SERVER_PORT>` that passes `Host` and `X-Forwarded-Proto $scheme`; in the application,
+   `middleware.trust_proxies(["127.0.0.1"])` in `src/app.rs`, so it sees https and the visitor's address. aaPanel puts
+   default files (`index.html`, `404.html`) into a new site's folder: delete them, or the site needs adoption.
+
+A deploy then: extracts the release and links `.env` and `storage/`; finds the program and runs
+`<program> migrate --force` as the web server user (a failed migration stops the deploy; the running version keeps
+serving, so migrations only add); switches `current`; writes or updates `/etc/systemd/system/laravel-rust-<site>.service`
+(runs `current/<program>` from `current/` as the web server user) and restarts it; checks `/up` through the web server
+of this server. A rollback restarts the unit with the previous program (migrations are not undone). Backups hold the
+database of `DATABASE_URL` (MySQL/MariaDB, PostgreSQL) and `.env` + `storage/` (a SQLite database there is copied as a
+file). The unit stays when the site is removed from the dashboard: `systemctl disable --now laravel-rust-<site>`.
 
 ## Arsika Rollout Manager itself
 

@@ -3,7 +3,7 @@
 A self-hosted web dashboard to **deploy, update, roll back and back up web applications on your own Linux servers**,
 straight from their **GitHub Releases**: a zip attached to the release, or the release's source code.
 
-![version](https://img.shields.io/badge/version-1.6.5-4f46e5) ![license](https://img.shields.io/badge/license-MIT-16a34a)
+![version](https://img.shields.io/badge/version-1.7.0-4f46e5) ![license](https://img.shields.io/badge/license-MIT-16a34a)
 ![php](https://img.shields.io/badge/PHP-7.4%E2%80%938.4-777bb4) ![python](https://img.shields.io/badge/Python-3.6%E2%80%933.13-3776ab)
 
 > **Status: early release.** Version 1.1 runs in production on an aaPanel server (adoption of an existing site,
@@ -38,6 +38,8 @@ the dashboard instead of being called.
 - **Where a site runs**
   - *Full server (VPS / VM)*, with the runner on it:
     - *Files* served by the web server: PHP applications, static sites, applications run by a systemd service.
+    - *Laravel Rust*: the compiled program of the release, migrated, run by its own systemd unit behind the web server
+      as reverse proxy ([docs/SITES.md](docs/SITES.md#laravel-rust)).
     - *Docker Compose*: the compose files of the release are run with `docker compose up -d`; images are built from
       the release (tagged with its version) or pulled; named volumes and the project name stay the same.
   - *Hosting* (or a VM) where you may only drop files: a generated PHP agent file unpacks the release, runs its

@@ -3,6 +3,18 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.7.0] — 2026-12-17
+
+### Added
+- **Laravel Rust applications** (new kind of site on a full server, preset *Laravel Rust*). The release zip holds the
+  compiled program next to `public/`, `resources/views/` and `storage/`; `.env` and `storage/` are shared. A deploy
+  finds the program, runs `<program> migrate --force` before the switch (a failed migration leaves the running version
+  untouched), then writes or updates the systemd unit `laravel-rust-<site>` that runs `current/<program>` as the web
+  server user, restarts it and checks `/up` through the server's own web server, which forwards the domain to the
+  program's port (aaPanel: reverse proxy). Rollback restarts the previous program. Backups take the database from
+  `DATABASE_URL` as before. [docs/SITES.md](docs/SITES.md#laravel-rust) has an example GitHub Actions workflow that
+  builds the release zip. The agent is unchanged (1.6.1).
+
 ## [1.6.5] — 2026-12-05
 
 ### Changed

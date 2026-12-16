@@ -65,6 +65,7 @@ from arsika_rollout_manager.hosting import AgentClient, AgentError, artisan_comm
 from arsika_rollout_manager import relay as relay_module  # noqa: E402
 from arsika_rollout_manager.relay import Relay, RelayError, clock_proof  # noqa: E402
 from arsika_rollout_manager.server import Api, ThreadingServer, serve  # noqa: E402
+from arsika_rollout_manager.sites import preset  # noqa: E402
 from arsika_rollout_manager import system  # noqa: E402
 from arsika_rollout_manager.store import Store  # noqa: E402
 from arsika_rollout_manager.uploads import (UploadError, excluded, php_satisfies, suggest_version,  # noqa: E402
@@ -2422,6 +2423,42 @@ class LaravelHostingTest(UploadMixin, unittest.TestCase):
         self.assertEqual(len(hidden), 1)
         self.assertRegex(hidden[0], r"^\.rollout-agent-shop3-[0-9a-f]{16}$")                    # not guessable on nginx
         self.assertTrue(os.path.isdir(os.path.join(docroot, hidden[0], "releases")))
+
+
+class LaravelRustPresetTest(unittest.TestCase):
+    """Preset laravel-rust: its settings, and how its build hook finds the compiled program (systemd and a Linux program
+    cannot run here: the fake program only has the ELF signature)."""
+
+    def build(self, files):
+        release = tempfile.mkdtemp(prefix="lrust-")
+        self.addCleanup(shutil.rmtree, release, True)
+        for name, content in files.items():
+            os.makedirs(os.path.dirname(os.path.join(release, name)), exist_ok=True)
+            with open(os.path.join(release, name), "wb") as f:
+                f.write(content)
+        env = dict(os.environ, ROLLOUT_SITE="shop", ROLLOUT_RELEASE_DIR=release, ROLLOUT_WEB_USER="")
+        proc = subprocess.run([SHELL, os.path.join(system.PRESET_DIR, "laravel-rust.sh"), "build"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+    def test_settings(self):
+        site = preset("laravel-rust", "www")
+        self.assertEqual((site["build"], site["activate"], site["web_user"], site["reload_php_fpm"]),
+                         ("preset:laravel-rust", "preset:laravel-rust", "www", False))
+        self.assertEqual((site["health_url"], site["health_local"], site["shared"]), ("http://{domain}/up", True, [".env", "storage/"]))
+
+    def test_build_finds_the_one_program(self):
+        elf = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 56
+        code, out = self.build({"public/index.html": b"x", "README.md": b"# app"})
+        self.assertNotEqual(code, 0)
+        self.assertIn("No Linux program at the top of the release", out)
+        code, out = self.build({"shop": elf, "tool": elf})
+        self.assertNotEqual(code, 0)
+        self.assertIn("Two programs at the top of the release (shop, tool)", out)
+        code, out = self.build({"shop": elf, "public/build/app.js": b"x", "public/vendor": elf})     # only the top level counts
+        self.assertIn("program: shop", out)
+        self.assertIn("shop migrate --force", out)
+        self.assertNotEqual(code, 0)                                     # the fake program cannot run
 
 
 if __name__ == "__main__":
