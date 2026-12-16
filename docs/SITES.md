@@ -163,12 +163,12 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:22.04          # glibc 2.35: runs on Ubuntu 22.04+, Debian 12+
     steps:
-      - run: apt-get update && apt-get install -y build-essential pkg-config curl ca-certificates git zip
-      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y build-essential cmake pkg-config curl ca-certificates git zip
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
       - run: npm ci && npm run build
       - run: cargo build --release
       - name: Package
@@ -180,7 +180,7 @@ jobs:
           cp -r resources/views dist/app/resources/
           [ ! -d bootstrap/ssr ] || cp -r --parents bootstrap/ssr dist/app/
           (cd dist && zip -qr "../app-$GITHUB_REF_NAME.zip" app)
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: app-*.zip
 ```
@@ -188,8 +188,8 @@ jobs:
 **The site**: Add site → *Full server* → **Laravel Rust**, asset pattern `app-v*.zip`. Before the first deploy:
 
 1. `shared/.env` with at least `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY` (`./<program> key:generate --show`),
-   `APP_URL`, `SERVER_PORT` (a free port per site, e.g. `8001`; the program listens on `127.0.0.1` by default) and
-   `DATABASE_URL` (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password
+   `APP_URL` (the site's domain: in production other hosts get 400), `SERVER_PORT` (a free port per site, e.g. `8001`;
+   the program listens on `127.0.0.1` by default) and `DATABASE_URL` (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password
    percent-encoded, `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`). Make the file readable by the
    web server user only.
 2. A web site for the domain (aaPanel: PHP *Static*, Running directory `/public`) with a **reverse proxy** to
