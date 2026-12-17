@@ -24,13 +24,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, system
+from . import __version__, rust, system
 from .deploy import DeployError
 from .github import GitHub, GitHubError
 from .hosting import artisan_command, shown_command
 from .joblog import read_log
 from .relay import RelayError
-from .sites import expand, layout, preset, presets_info, release_pattern, site_url, validate
+from .sites import expand, is_rust, layout, preset, presets_info, release_pattern, site_url, validate
 from .uploads import CHUNK, UploadError
 from .util import VERSION, exists, now, version_key
 from .worker import JOB_TYPES, RUNNER_SITE
@@ -262,6 +262,7 @@ class Api(object):
             "latest_version": latest, "latest_error": latest_error,
             "update_available": bool(latest and current and latest != current and (uploaded or version_key(latest) > version_key(current))),
             "source": site.get("source", "asset"), "hosting_app": site.get("hosting_app", ""),
+            "rust": is_rust(site),
             "rollback_version": ops.rollback_target(site),
             "health": self.site_health(site) if with_health else None,
             "services": system.service_states(site.get("services", [])),
@@ -327,6 +328,8 @@ class Api(object):
         details["releases_installed"] = self.deployer.installed(record)
         details["pre_rollout"] = exists(lay["pre_rollout"])
         details["disk"] = system.disk_free(record["path"]) if os.path.isdir(record["path"]) else None
+        if is_rust(record):
+            details["env"] = rust.env_info(record)
         return details
 
     def create_site(self, query, data):
@@ -557,11 +560,24 @@ class Api(object):
         self.deployer.uploads.delete(site, version)
         return {"deleted": version}
 
-    # ---------- the .env of a hosting site ----------
+    # ---------- the .env of a hosting site or a Laravel Rust site ----------
     def env_read(self, site, query, data):
+        record = self.get_site(site)
+        if is_rust(record):
+            others = [s for s in self.store.sites() if is_rust(s) and s["id"] != site]
+            return rust.env_read(record, others, self.site_github(record))
         return self.hosting.env_read(self.hosting_site(site))
 
     def env_write(self, site, query, data):
+        record = self.get_site(site)
+        if is_rust(record):
+            if self.store.active_job(site):
+                raise ApiError(409, "busy", "a job of this site is queued or running")
+            rust.env_write(record, data.get("content"))
+            job = None
+            if self.deployer.state(record) == "ready":                   # the program reads its .env when it starts
+                job = self.worker.submit(site, "restart", None, {}, str(data.get("actor") or "")[:80] or None)
+            return {"where": "server", "saved": True, "job": job}
         record = self.hosting_site(site)
         result = self.hosting.env_write(record, data.get("content"))
         self.hosting.forget_cache(record)

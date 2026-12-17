@@ -629,12 +629,7 @@ class Hosting(object):
         values = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": "base64:" + base64.b64encode(os.urandom(32)).decode()}
         if url:
             values["APP_URL"] = url
-        for key, value in values.items():
-            if re.search(r"^%s=.*$" % key, text, re.M):
-                text = re.sub(r"^%s=.*$" % key, lambda m: key + "=" + value, text, count=1, flags=re.M)
-            else:
-                text = key + "=" + value + "\n" + text
-        return text
+        return set_env(text, values)
 
     # ------------------------------------------------------------------ releases
     def archive_path(self, site, version):
@@ -1120,6 +1115,16 @@ class Hosting(object):
                 self.client(site).repeat("clear", {"path": replaced})
             except DeployError:
                 pass
+
+
+def set_env(text, values):
+    """Set KEY=value lines in the text of a .env (a key that is not there goes to the top)."""
+    for key, value in values.items():
+        if re.search(r"^%s=.*$" % key, text, re.M):
+            text = re.sub(r"^%s=.*$" % key, lambda m: key + "=" + value, text, count=1, flags=re.M)
+        else:
+            text = key + "=" + value + "\n" + text
+    return text
 
 
 def _natural(name):

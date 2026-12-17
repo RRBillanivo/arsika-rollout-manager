@@ -3,6 +3,21 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.8.0] — 2026-12-17
+
+### Added
+- **Laravel Rust sites without a terminal.** The site page has **Edit .env**, as for hosting sites: it starts from the
+  repository's `.env.example` (newest release) or a short template, with production values, a new `APP_KEY`, the site's
+  domain and a free port, and shows the address for the panel's reverse proxy. Saving the `.env` of a live site restarts
+  the application and checks its health (new job *Restart application*).
+- *Laravel Rust* is also listed under *Hosting / VM* when a site is added; choosing it moves the form to *Full server*,
+  where it belongs, and says why.
+- Site cards and the site page name the kind of Laravel: *Hosting · Laravel PHP* or *Laravel Rust*.
+
+### Changed
+- aaPanel's default pages (`index.html`, `404.html`, `502.html`) in the folder of a new Laravel Rust site no longer make
+  it an installation to adopt. The agent is unchanged (1.6.1).
+
 ## [1.7.1] — 2026-12-17
 
 ### Changed

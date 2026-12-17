@@ -50,6 +50,7 @@ function tokenField(isNew, token) {
       <ol class="bullet-list">${tList('sites.form.github_token_steps').map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`;
 }
 
+const RUST = 'laravel-rust';                              // offered at both places; choosing it moves the form to the full server
 const placeOf = (preset) => (preset.settings && preset.settings.deploy_mode === 'hosting' ? 'hosting' : 'server');
 
 /** Two choices side by side (radio buttons that look like buttons); ``help`` holds one line per choice. */
@@ -88,7 +89,8 @@ export function siteFormHtml(site, presets, { isNew = false, token = null, serve
       ${isNew ? `<div class="field--full" data-place="server">${serverField(servers, server)}</div>` : ''}
       ${isNew ? `<label class="field field--full"><span class="field__label">${f('preset')}</span>
         <select name="preset">${presets.map((p) => `<option value="${esc(p.id)}" data-for="${placeOf(p)}">${esc(p.label)}</option>`).join('')}<option value="" data-for="any">${f('preset_custom')}</option></select>
-        <span class="field__help">${f('preset_help')}</span></label>` : ''}
+        <span class="field__help">${f('preset_help')}</span>
+        <span class="field__help field__help--warning" data-preset-rust hidden>${f('preset_rust')}</span></label>` : ''}
       ${field('domain', f('domain'), s.domain, { help: f('domain_help'), placeholder: 'example.com' })}
       ${field('name', f('name'), s.name, { placeholder: 'Example' })}
       ${isNew ? field('site_id', f('id'), s.id, { help: f('id_help'), placeholder: 'example', mono: true, attrs: 'data-1p-ignore data-lpignore="true" data-form-type="other"' }) : ''}
@@ -263,14 +265,19 @@ export function attachSiteForm(form, presets, { isNew = false, siteId = '', serv
   if (isNew) {
     const apply = () => {
       const preset = presets.find((p) => p.id === e.preset.value);
-      if (preset) fill(preset.settings);
+      if (preset) {
+        e.place.value = placeOf(preset);
+        fill(preset.settings);
+      }
+      form.querySelector('[data-preset-rust]').hidden = e.preset.value !== RUST;
+      showPresets();
       syncSections(form);
     };
+    const fits = (o) => o.dataset.for === e.place.value || o.dataset.for === 'any';
+    const showPresets = () => [...e.preset.options].forEach((o) => { o.hidden = !fits(o) && o.value !== RUST; });
     choosePlace = () => {                                // only the presets of the chosen place
-      const place = e.place.value;
-      [...e.preset.options].forEach((o) => { o.hidden = o.dataset.for !== place && o.dataset.for !== 'any'; });
-      if (e.preset.selectedOptions[0] && e.preset.selectedOptions[0].hidden) {
-        e.preset.value = ([...e.preset.options].find((o) => !o.hidden && o.value) || e.preset.options[0]).value;
+      if (e.preset.selectedOptions[0] && !fits(e.preset.selectedOptions[0])) {
+        e.preset.value = ([...e.preset.options].find((o) => fits(o) && o.value) || e.preset.options[0]).value;
       }
       apply();
     };

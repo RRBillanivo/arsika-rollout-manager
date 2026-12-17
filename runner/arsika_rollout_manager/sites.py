@@ -133,7 +133,7 @@ PRESETS = {
     },
     # one compiled program, run by the systemd unit laravel-rust-<site>; the web server forwards the domain to its port
     "laravel-rust": {
-        "label": "Laravel Rust (compiled program run by systemd, the web server as reverse proxy)",
+        "label": "Laravel Rust (aaPanel or another server with the runner)",
         "shared": [".env", "storage/"],
         "docroot_link": "public",
         "docroot_target": "public",
@@ -145,6 +145,8 @@ PRESETS = {
         "backup_env_file": ".env",
         "backup_paths": [".env", "storage/"],
         "backup_exclude": ["storage/framework/sessions", "storage/logs"],
+        # aaPanel's default pages: not an installation to adopt, and never served (the reverse proxy answers)
+        "adopt_keep": DEFAULTS["adopt_keep"] + ["index.html", "404.html", "502.html"],
     },
     "compose-build": dict(COMPOSE, label="Docker Compose: build the images from the release", compose_build=True),
     "compose-images": dict(COMPOSE, label="Docker Compose: pull ready-made images", compose_build=False),
@@ -200,6 +202,11 @@ def preset(name, web_user=None):
 
 def presets_info(web_user=None):
     return [{"id": key, "label": value["label"], "settings": preset(key, web_user)} for key, value in PRESETS.items()]
+
+
+def is_rust(site):
+    """A Laravel Rust application: one program, run by the systemd unit of the preset laravel-rust."""
+    return site.get("deploy_mode", "files") == "files" and site.get("activate") == "preset:laravel-rust"
 
 
 def release_pattern(site):

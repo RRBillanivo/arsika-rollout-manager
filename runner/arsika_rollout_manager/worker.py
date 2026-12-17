@@ -190,6 +190,14 @@ class Worker(object):
         version = self.deployer.uploads.process(site, str(job["params"].get("upload_id") or ""), log)
         return None, version, "version %s uploaded" % version
 
+    def job_restart(self, job, site, log):
+        """Start the application of a Laravel Rust site again with its changed .env (submitted when the .env is saved)."""
+        version = self.deployer.current_version(site)
+        self.deployer.activate(site, version, log)
+        if not self.deployer.healthy(site, version, log):
+            raise DeployError("the application runs with the new .env, but the health check failed: check the .env")
+        return version, version, "restarted with the new .env"
+
     def job_artisan(self, job, site, log):
         if not self.hosting.is_laravel(site):
             raise DeployError("artisan commands are run for Laravel sites on a hosting")

@@ -32,7 +32,7 @@ POST/PUT/DELETE (token from `GET /app`); `X-Locale: id|en` for the message langu
 | POST | `/sites/{site}/uploads/{id}?offset=` | body: the bytes of one piece (`Content-Type: application/octet-stream`, with `X-CSRF-Token`) → `{received}` |
 | POST | `/sites/{site}/uploads/{id}/finish` | the upload job (unpack, clean, store) |
 | DELETE 🔒 | `/sites/{site}/uploads/{version}` | an uploaded version that is not live and not the rollback version |
-| POST 🔒 · PUT 🔒 | `/sites/{site}/env/read` · `/sites/{site}/env` | hosting site: the `.env` (`{exists, content, where, file, template?}`) · save `{content}` (to the hosting, or kept until it connects) |
+| POST 🔒 · PUT 🔒 | `/sites/{site}/env/read` · `/sites/{site}/env` | hosting site or Laravel Rust site: the `.env` (`{exists, content, where, file, template?}`) · save `{content}` (to the hosting, or kept until it connects; a live Laravel Rust site restarts: `{job}`) |
 | GET / DELETE 🔒 | `/sites/{site}/backups` · `/sites/{site}/backups/{backup}` | |
 | GET | `/jobs?site=&limit=` · `/jobs/{job}?offset=` | history of a site · a job of this server's runner |
 | GET | `/settings` | this server's runner (`github_tokens`: number of sites with their own token), versions |
@@ -86,7 +86,7 @@ X-Rollout-Signature: hex HMAC-SHA256(secret, METHOD "\n" PATH_WITH_QUERY "\n" TI
 | POST | `/v1/sites/{site}/uploads` `{name, size, version, actor}` → `{id, version, chunk_size}` |
 | PUT | `/v1/sites/{site}/uploads/{id}?offset=` raw body (one piece, up to 8 MB) → `{received, size}` |
 | POST · DELETE | `/v1/sites/{site}/uploads/{id}/finish` `{actor}` (→ the `upload` job) · `/v1/sites/{site}/uploads/{version}` |
-| GET · PUT | `/v1/sites/{site}/env` · `{content}`: the `.env` of a hosting site (a copy kept by the runner until the agent connects) |
+| GET · PUT | `/v1/sites/{site}/env` · `{content}`: the `.env` of a hosting site (a copy kept by the runner until the agent connects) or of a Laravel Rust site (`shared/.env`; `{job}`: the restart of a live site) |
 | POST | `/v1/sites/{site}/agent/poll?ts=&nonce=&sig=&agent=&url=&result=&status=&type=&wait=` raw body: a call of an agent that calls the dashboard (from the headers above). The agent signs hex HMAC-SHA256(site secret, or the one-time key while it connects, `POLL` \n site \n ts \n nonce \n agent version \n agent address \n answered nonce \n answer status \n answer content type \n hex SHA-256(body)); ±300 s, one-time nonce, 30 invalid calls in 10 minutes lock the site for a while. The runner holds the call up to `wait` seconds (`agent_poll_wait`, 20) while it has no request. A request is `{uri, ts, nonce, signature, type, body (base64)}`: signed exactly as a request sent to the agent's address |
 
 ## Hosting agent (`https://<site>/rollout-agent-….php` or `http://<local address>/…`, used by the runner)

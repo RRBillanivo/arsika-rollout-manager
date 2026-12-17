@@ -11,7 +11,7 @@ use App\Support\Str;
 
 /**
  * Registered sites, their versions (GitHub releases or archives uploaded here), jobs (deploy, rollback, adopt, backup,
- * restore, cleanup, artisan) and backups, and the .env of hosting sites.
+ * restore, cleanup, artisan) and backups, and the .env of hosting sites and Laravel Rust sites.
  * Each site lives on one server; its requests go to the runner of that server. The runners do the work; this
  * controller adds authentication, password confirmation and the audit trail.
  */
@@ -208,7 +208,7 @@ final class SiteController extends Controller
 
     /**
      * POST /api/v1/sites/{site}/env/read {password} — the .env of a hosting site (from the hosting, or the copy prepared
-     * here before it is connected), with a template from the release's .env.example when there is none.
+     * here before it is connected) or of a Laravel Rust site, with a template from .env.example when there is none.
      */
     public function readEnv(Request $request, string $site): Response
     {
@@ -218,12 +218,12 @@ final class SiteController extends Controller
         return Response::json($env);
     }
 
-    /** PUT /api/v1/sites/{site}/env {content, password} */
+    /** PUT /api/v1/sites/{site}/env {content, password} — a live Laravel Rust site restarts: {job} */
     public function saveEnv(Request $request, string $site): Response
     {
-        $this->confirmPassword($request);
+        $user = $this->confirmPassword($request);
         $content = (string)$request->input('content', '');
-        $result = $this->servers->clientForSite($site)->put('/v1/sites/' . $site . '/env', ['content' => $content]);
+        $result = $this->servers->clientForSite($site)->put('/v1/sites/' . $site . '/env', ['content' => $content, 'actor' => (string)$user['username']]);
         $this->audit($request, 'env_saved', 'site:' . $site, (string)($result['where'] ?? ''));
         return Response::json($result);
     }

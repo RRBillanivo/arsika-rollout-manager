@@ -85,6 +85,11 @@ export default {
       template: 'Belum ada .env: ini contoh dari .env.example rilis terbaru (APP_KEY baru, APP_ENV=production, APP_DEBUG=false). Isi data database lalu simpan.',
       empty: 'Belum ada .env dan rilis tidak membawa .env.example: tulis isinya di sini.',
       laravel_hint: 'Isi DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD dari panel database hosting. Biarkan APP_DEBUG=false di production.',
+      status_server: 'Tersimpan di server.', where_server: 'Isi file di server sekarang. Setelah disimpan, aplikasinya restart otomatis.',
+      template_rust: 'Belum ada .env: ini contoh siap isi. APP_KEY baru, domain, dan port kosong sudah diisi. Isi data database dan email, lalu simpan.',
+      rust_hint: 'Di DATABASE_URL, ganti USER, PASSWORD, dan nama database. Karakter khusus di sandi ditulis dengan kodenya: @ = %40, : = %3A, / = %2F, # = %23, ? = %3F, % = %25.',
+      rust_proxy: 'Reverse proxy situs ini di panel (aaPanel): Target URL <code>http://127.0.0.1:{port}</code>, Send domain <code>$host</code>. Pastikan konfigurasinya berisi <code>proxy_set_header X-Forwarded-Proto $scheme;</code>',
+      saved_server: '.env disimpan di server.', saved_restart: '.env disimpan. Aplikasinya sedang di-restart.',
       save: 'Simpan .env', saved_hosting: '.env disimpan di tempat website.', saved_dashboard: '.env disimpan di dasbor; dikirim saat file agen terhubung.',
     },
     artisan: {
@@ -162,7 +167,8 @@ export default {
     form: {
       new_title: 'Tambah situs', new_lead: 'Daftarkan web dari GitHub Releases atau dari file zip/rar yang Anda unggah.',
       edit_title: 'Pengaturan situs',
-      preset: 'Jenis web', preset_help: 'Mengisi pengaturan yang cocok secara otomatis.', preset_custom: 'Lainnya (atur sendiri)',
+      preset: 'Jenis web', preset_help: 'Mengisi pengaturan yang cocok secara otomatis.',
+      preset_rust: 'Laravel Rust adalah program yang terus menyala, jadi dipasang oleh runner cicd di server aaPanel-nya (Server penuh), bukan lewat file agen. Terminal tidak perlu: .env diisi di halaman situs setelah disimpan.', preset_custom: 'Lainnya (atur sendiri)',
       basics: 'Dasar', id: 'ID situs', id_help: 'Huruf kecil, angka, tanda hubung. Tidak bisa diganti, mis. example.',
       name: 'Nama', domain: 'Domain', domain_help: 'Tanpa https://, mis. example.com (VM lokal: boleh alamat IP)',
       path: 'Folder situs di server', path_help: 'Path lengkap, mis. /www/wwwroot/example.com (aaPanel) atau /var/www/example.com.',
@@ -351,6 +357,11 @@ export default {
       template: 'No .env yet: this is the .env.example of the newest release (new APP_KEY, APP_ENV=production, APP_DEBUG=false). Fill in the database and save.',
       empty: 'No .env yet and the release has no .env.example: write it here.',
       laravel_hint: 'Fill in DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD from the database page of the hosting\'s panel. Keep APP_DEBUG=false in production.',
+      status_server: 'Saved on the server.', where_server: 'The file on the server now. The application restarts by itself once it is saved.',
+      template_rust: 'No .env yet: this one is ready to fill in. A new APP_KEY, the domain and a free port are set. Fill in the database and email, then save.',
+      rust_hint: 'In DATABASE_URL, replace USER, PASSWORD and the database name. Write special characters of the password as their code: @ = %40, : = %3A, / = %2F, # = %23, ? = %3F, % = %25.',
+      rust_proxy: 'Reverse proxy of this site in the panel (aaPanel): Target URL <code>http://127.0.0.1:{port}</code>, Send domain <code>$host</code>. Its configuration must contain <code>proxy_set_header X-Forwarded-Proto $scheme;</code>',
+      saved_server: '.env saved on the server.', saved_restart: '.env saved. The application is restarting.',
       save: 'Save .env', saved_hosting: '.env saved at the website.', saved_dashboard: '.env saved in the dashboard; it is sent when the agent file connects.',
     },
     artisan: {
@@ -428,7 +439,8 @@ export default {
     form: {
       new_title: 'Add site', new_lead: 'Register a web site from GitHub Releases or from zip/rar files you upload.',
       edit_title: 'Site settings',
-      preset: 'Kind of site', preset_help: 'Fills in matching settings automatically.', preset_custom: 'Other (set up yourself)',
+      preset: 'Kind of site', preset_help: 'Fills in matching settings automatically.',
+      preset_rust: 'Laravel Rust is a program that keeps running, so the cicd runner on its aaPanel server installs it (Full server), not the agent file. No terminal needed: the .env is filled in on the site page after saving.', preset_custom: 'Other (set up yourself)',
       basics: 'Basics', id: 'Site id', id_help: 'Lowercase letters, digits, hyphens. Cannot be changed, e.g. example.',
       name: 'Name', domain: 'Domain', domain_help: 'Without https://, e.g. example.com (a local VM: an IP address is fine)',
       path: 'Site folder on the server', path_help: 'Full path, e.g. /www/wwwroot/example.com (aaPanel) or /var/www/example.com.',

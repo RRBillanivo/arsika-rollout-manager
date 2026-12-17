@@ -143,7 +143,7 @@ health check. A safety backup of the current state is made first (on by default)
 ## Laravel Rust
 
 A [Laravel Rust](https://github.com/laravel/rust) application is one compiled program that serves HTTP itself, so it
-needs a full server (not a hosting): a systemd unit keeps it running and the web server forwards the domain to it.
+needs a server with the runner (a hosting cannot keep it running): a systemd unit keeps it running and the web server forwards the domain to it.
 
 **The release zip** holds the Linux program at its top level (`target/release/<name>` of `cargo build --release`, any
 name) next to `public/` (with `public/build/` from `npm run build`), `resources/views/`, `storage/` (its empty folders)
@@ -185,17 +185,23 @@ jobs:
           files: app-*.zip
 ```
 
-**The site**: Add site → *Full server* → **Laravel Rust**, asset pattern `app-v*.zip`. Before the first deploy:
+**The site**, without a terminal:
 
-1. `shared/.env` with at least `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY` (`./<program> key:generate --show`),
-   `APP_URL` (the site's domain: in production other hosts get 400), `SERVER_PORT` (a free port per site, e.g. `8001`;
-   the program listens on `127.0.0.1` by default) and `DATABASE_URL` (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password
-   percent-encoded, `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`). Make the file readable by the
-   web server user only.
-2. A web site for the domain (aaPanel: PHP *Static*, Running directory `/public`) with a **reverse proxy** to
-   `http://127.0.0.1:<SERVER_PORT>` that passes `Host` and `X-Forwarded-Proto $scheme`; in the application,
-   `middleware.trust_proxies(["127.0.0.1"])` in `src/app.rs`, so it sees https and the visitor's address. aaPanel puts
-   default files (`index.html`, `404.html`) into a new site's folder: delete them, or the site needs adoption.
+1. In the panel, a web site for the domain (aaPanel: PHP *Static*) with SSL, and a database unless the application uses
+   SQLite. aaPanel's default pages (`index.html`, `404.html`, `502.html`) may stay in the folder.
+2. Add site → **Laravel Rust** (listed under both places; it belongs to a *full server*, so choosing it moves the form
+   there), the repository, asset pattern `app-v*.zip`.
+3. On the site page, **Edit .env**. Before there is one, the editor offers the repository's `.env.example` of the newest
+   release (or a short template) with production values, a new `APP_KEY`, `APP_URL` (the site's domain: in production
+   other hosts get 400) and `SERVER_PORT` (a free port from 8001). Fill in `DATABASE_URL`
+   (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password percent-encoded,
+   `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`) and what else the application needs. It is saved
+   as `shared/.env`, readable by the web server user only; saving it for a live site restarts the application (job
+   *Restart application*, with its health check).
+4. In the panel, a **reverse proxy** to the address shown under **Edit .env** (`http://127.0.0.1:<SERVER_PORT>`) that
+   passes `Host` and `X-Forwarded-Proto $scheme`; in the application, `middleware.trust_proxies(["127.0.0.1"])` in
+   `src/app.rs`, so it sees https and the visitor's address.
+5. Deploy. Then set the panel's Running directory to `/public` (the folder exists after the first deploy).
 
 A deploy then: extracts the release and links `.env` and `storage/`; finds the program and runs
 `<program> migrate --force` as the web server user (a failed migration stops the deploy; the running version keeps

@@ -645,6 +645,26 @@ def main():
                                "backup_deleted"} <= actions, str(actions))
         check("tokens never appear in the activity log", site_token not in json.dumps(doc["data"]))
 
+        print("== Laravel Rust: the .env from the dashboard")
+        rust_dir = site_dir.parent / "rust.test"
+        status, doc = admin.post("sites", {"id": "rust", "preset": "laravel-rust", "domain": "rust.test", "path": str(rust_dir), "repo": "o/demo",
+                                           "asset_pattern": "demo_v*.zip", "web_user": "", "password": admin_password})
+        check("Laravel Rust site registered", status == 201 and doc["data"]["rust"] and not doc["data"]["env"]["on_server"], json.dumps(doc)[:300])
+        status, doc = admin.post("sites/rust/env/read", {})
+        check("reading its .env needs the password", status == 422 and "password" in doc["error"]["fields"])
+        status, doc = admin.post("sites/rust/env/read", {"password": admin_password})
+        template = doc["data"].get("template", "") if status == 200 else ""
+        check("template with the domain, a port and a new APP_KEY", "APP_URL=https://rust.test" in template and 'APP_KEY="base64:' in template
+              and "SERVER_PORT=80" in template, json.dumps(doc)[:300])
+        status, doc = admin.put("sites/rust/env", {"content": template, "password": admin_password})
+        check("saved on the server, nothing to restart yet", status == 200 and doc["data"]["where"] == "server" and doc["data"]["job"] is None
+              and (rust_dir / "shared" / ".env").is_file(), json.dumps(doc)[:300])
+        status, doc = admin.get("sites")
+        check("the overview knows the kind of application", any(x["id"] == "rust" and x["rust"] and x["state"] == "empty" for x in doc["data"]["sites"])
+              and not any(x["rust"] for x in doc["data"]["sites"] if x["id"] != "rust"), json.dumps(doc)[:300])
+        status, doc = admin.delete("sites/rust", {"password": admin_password})
+        check("Laravel Rust site removed", status == 200)
+
         print("== other servers")
         if not OPENSSL:
             print("  (skipped: openssl not found)")

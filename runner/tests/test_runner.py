@@ -27,7 +27,8 @@ unpacked by bsdtar (when there is one). Laravel on a hosting (fake Laravel appli
 the .env prepared in the dashboard and sent when the agent connects, only public/ in the website folder, APP_KEY,
 php artisan migrate inside PHP, the plan of migrations, artisan jobs, rollback, editing the .env, composer on the runner
 when vendor/ is missing, the PHP version check, the agent replacing itself, adopting a Laravel website, the hidden data
-folder."""
+folder. Laravel Rust (fake program and hooks): finding the program, the .env from the dashboard (template, free port, saved
+before the first deployment, restart of a live site)."""
 import base64
 import getpass
 import hashlib
@@ -154,13 +155,14 @@ def shop_files(version, page=None, extra_mount=None):
 
 
 class FakeGitHub(object):
-    """/repos/<owner>/<name>/releases, /releases/tags/<tag>, /zipball/<tag> (redirect to /codeload/...), /assets/<id>
+    """/repos/<owner>/<name>/releases, /releases/tags/<tag>, /contents/<path>, /zipball/<tag> (redirect to /codeload/...), /assets/<id>
     (redirect to /storage/<id>). Storage and codeload must be requested without the token."""
 
     def __init__(self):
         self.assets = {}
         self.archives = {}
         self.repos = {}
+        self.files = {}                                    # "<owner>/<name>/<path>?ref=<tag>" -> text
         self.token_seen_by_storage = False
         self.auth_seen = []                                # Authorization headers of the API requests
         github = self
@@ -184,6 +186,9 @@ class FakeGitHub(object):
                     github.auth_seen.append(self.headers.get("Authorization") or "")
                 match = re.match(r"^/repos/([^/]+/[^/]+)/(releases$|releases/tags/(.+)|zipball/(.+))", path)
                 releases = github.repos.get(match.group(1)) if match else None
+                content = github.files.get(self.path[len("/repos/"):].replace("/contents/", "/"))
+                if "/contents/" in path and content is not None:
+                    return self.send(200, json.dumps({"content": base64.encodebytes(content.encode()).decode()}).encode())
                 if releases is not None and match.group(2) == "releases":
                     return self.send(200, json.dumps(releases).encode())
                 if releases is not None and match.group(3):
@@ -2459,6 +2464,98 @@ class LaravelRustPresetTest(unittest.TestCase):
         self.assertIn("program: shop", out)
         self.assertIn("shop migrate --force", out)
         self.assertNotEqual(code, 0)                                     # the fake program cannot run
+
+
+class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
+    """The .env of a Laravel Rust site is made and edited in the dashboard; the preset's hooks only write down their phase."""
+
+    def setUp(self):
+        cls = type(self)
+        cls.tmp = tempfile.mkdtemp(prefix="lrust-env-")
+        self.addCleanup(shutil.rmtree, cls.tmp, True)
+        self.www = os.path.join(cls.tmp, "www")
+        self.path = os.path.join(self.www, "kas.example.com")
+        os.makedirs(self.path)
+        for name in ("index.html", "404.html", "502.html"):              # what aaPanel puts into a new site's folder
+            open(os.path.join(self.path, name), "w").close()
+        presets = os.path.join(cls.tmp, "presets")
+        os.makedirs(presets)
+        with open(os.path.join(presets, "laravel-rust.sh"), "w", newline="\n") as f:
+            f.write('cat "$ROLLOUT_SHARED_DIR/.env" > /dev/null && echo "$1" >> "$ROLLOUT_SITE_DIR/shared/phases.log"\n')
+        patch = mock.patch.object(system, "PRESET_DIR", presets)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.github = FakeGitHub()
+        self.github.publish("1.0.0", {"app/public/up": "ok", "app/kas": "program"}, repo="o/kas", asset="app-v1.0.0.zip")
+        self.web = HTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=os.path.join(self.path, "public")))
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.runner("lrust", github_api="http://127.0.0.1:%d" % self.github.port, site_roots=[self.www])
+        self.addCleanup(stop, cls.server, self.web, self.github.server)
+        self.addCleanup(setattr, cls.worker, "stopping", True)
+
+    def add(self, site_id, domain, **settings):
+        return self.call("POST", "/v1/sites", dict({"id": site_id, "preset": "laravel-rust", "domain": domain, "repo": "o/kas",
+                         "path": os.path.join(self.www, domain), "asset_pattern": "app-v*.zip", "web_user": "", "github_token": SITE_TOKEN,
+                         "health_url": "http://127.0.0.1:%d/up" % self.web.server_address[1], "health_local": False}, **settings))
+
+    def phases(self):
+        with open(os.path.join(self.path, "shared", "phases.log")) as f:
+            return f.read().split()
+
+    def test_env_from_the_dashboard(self):
+        self.github.files["o/kas/.env.example?ref=v1.0.0"] = (
+            "APP_NAME=Kas\nAPP_ENV=local\nAPP_KEY=\nAPP_DEBUG=true\nAPP_URL=http://localhost:8000\nSERVER_PORT=8000\n"
+            "DATABASE_URL=mariadb://root@127.0.0.1:3306/kas\nADMIN_EMAIL=\n")
+        site = self.add("kas", "kas.example.com")
+        self.assertEqual((site["state"], site["rust"]), ("empty", True))   # aaPanel's pages are not an installation
+        self.assertEqual(site["env"], {"file": ".env", "on_server": False, "port": ""})
+
+        env = self.call("GET", "/v1/sites/kas/env")
+        self.assertFalse(env["exists"])
+        lines = env["template"].splitlines()
+        for line in ("APP_NAME=Kas", "APP_ENV=production", "APP_DEBUG=false", "APP_URL=https://kas.example.com", "ADMIN_EMAIL=",
+                     "DATABASE_URL=mariadb://USER:PASSWORD@127.0.0.1:3306/kas"):
+            self.assertIn(line, lines)
+        key = re.search(r'^APP_KEY="base64:(.+)"$', env["template"], re.M).group(1)
+        self.assertEqual(len(base64.b64decode(key)), 32)
+
+        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "SERVER_PORT=8001\r\nA=1", "actor": "boss"})
+        self.assertEqual(saved, {"where": "server", "saved": True, "job": None})          # nothing runs yet
+        with open(os.path.join(self.path, "shared", ".env"), newline="") as f:
+            self.assertEqual(f.read().replace("\r\n", "\n"), "SERVER_PORT=8001\nA=1\n")
+        self.assertEqual(self.call("GET", "/v1/sites/kas")["env"], {"file": ".env", "on_server": True, "port": "8001"})
+
+        self.wait_job(self.call("POST", "/v1/sites/kas/jobs", {"type": "deploy", "version": "1.0.0"}))
+        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "SERVER_PORT=8001\nA=2\n", "actor": "boss"})
+        job = self.wait_job({"id": saved["job"]})
+        self.assertEqual((job["type"], job["actor"], job["message"]), ("restart", "boss", "restarted with the new .env"))
+        self.assertEqual(self.phases(), ["build", "activate", "activate"])
+        env = self.call("GET", "/v1/sites/kas/env")
+        self.assertEqual((env["exists"], env["where"], env["content"].replace("\r\n", "\n")), (True, "server", "SERVER_PORT=8001\nA=2\n"))
+        self.assertTrue(os.path.exists(os.path.join(self.path, "index.html")))             # the panel's files stay
+
+        self.add("second", "second.example.com")                           # its folder is not there yet
+        self.github.files.clear()                                          # no .env.example: the short template
+        template = self.call("GET", "/v1/sites/second/env")["template"]
+        self.assertNotRegex(template, r"(?m)^SERVER_PORT=(8001)?$")        # the port of the first site is taken
+        self.assertIn("DATABASE_URL=mariadb://USER:PASSWORD@127.0.0.1:3306/DATABASE", template)
+        self.call("PUT", "/v1/sites/second/env", {"content": "A=1"})
+        self.assertEqual(self.call("GET", "/v1/sites/second")["state"], "empty")
+
+    def test_a_linked_env_and_other_sites_are_refused(self):
+        self.add("kas", "kas.example.com")
+        secret = os.path.join(self.tmp, "secret")
+        with open(secret, "w") as f:
+            f.write("root only")
+        os.makedirs(os.path.join(self.path, "shared"))
+        os.symlink(secret, os.path.join(self.path, "shared", ".env"))
+        self.call("GET", "/v1/sites/kas/env", expect=422)
+        self.call("PUT", "/v1/sites/kas/env", {"content": "A=1"}, expect=422)
+        self.call("GET", "/v1/sites/kas")
+        with open(secret) as f:
+            self.assertEqual(f.read(), "root only")
+        self.add("php", "php.example.com", preset="php-app")
+        self.call("GET", "/v1/sites/php/env", expect=409)
 
 
 if __name__ == "__main__":

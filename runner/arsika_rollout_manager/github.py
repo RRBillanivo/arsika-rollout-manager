@@ -1,5 +1,6 @@
-"""GitHub REST API: releases of a repository and download of their assets or source code archives (private
-repositories need a token)."""
+"""GitHub REST API: releases of a repository, download of their assets or source code archives, and single files of a tag
+(private repositories need a token)."""
+import base64
 import fnmatch
 import json
 import time
@@ -93,6 +94,11 @@ class GitHub(object):
                 if e.status != 404:
                     raise
         raise GitHubError("release %s not found in %s" % (version, repo), 404)
+
+    def text_file(self, repo, path, ref):
+        """A text file of the repository at a tag."""
+        raw = self._get_json("/repos/%s/contents/%s?ref=%s" % (repo, urllib.parse.quote(path), urllib.parse.quote(ref, safe="")))
+        return base64.b64decode(raw.get("content") or "").decode("utf-8", "replace")
 
     def download(self, asset, target, progress=None):
         """Download an asset or a source code archive to ``target``. The API answers with a redirect to a signed

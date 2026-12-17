@@ -1,5 +1,5 @@
 // Site details: status, quick actions (health check, rollback, backup) and the tabs Versions, History, Backups, Settings.
-// Sites whose versions are uploaded here (zip, rar ...) get an upload box; hosting sites the .env editor, Laravel sites
+// Sites whose versions are uploaded here (zip, rar ...) get an upload box; hosting and Laravel Rust sites the .env editor, Laravel sites
 // on a hosting a box for artisan commands.
 import { del, get, post, put, sendBytes } from '../core/api.js';
 import { t, tList } from '../core/i18n.js';
@@ -37,7 +37,8 @@ function header(site) {
         ${site.hosting && site.hosting.url ? `<span class="mono small">${icon('external-link')}${esc(site.hosting.url)}</span>` : ''}</p>
       <div class="badge-row">${site.server && !site.server.local ? serverBadge(site.server) : ''} ${stateBadge(site.state)} ${healthBadge(site.health)} ${versionPill(site.current_version, 'current')}
         ${site.deploy_mode === 'compose' ? `<span class="badge badge--failed">${icon('layers')}Docker Compose</span>` : ''}
-        ${site.deploy_mode === 'hosting' ? `<span class="badge badge--server">${icon('upload-cloud')}Hosting${laravel(site) ? ' · Laravel' : ''}</span>` : ''}
+        ${site.deploy_mode === 'hosting' ? `<span class="badge badge--server">${icon('upload-cloud')}Hosting${laravel(site) ? ' · Laravel PHP' : ''}</span>` : ''}
+        ${site.rust ? `<span class="badge badge--server">${icon('settings')}Laravel Rust</span>` : ''}
         ${uploaded(site) ? `<span class="badge badge--admin">${icon('upload')}${t('sites.upload.badge')}</span>` : ''}
         ${site.hosting && site.hosting.insecure ? `<span class="badge badge--yellow">${icon('alert')}${t('sites.hosting.insecure')}</span>` : ''}
         ${site.hosting && site.hosting.mode === 'pull' ? `<span class="badge badge--server" title="${esc(t('sites.hosting.pull_title'))}">${icon('refresh')}${t('sites.hosting.pull_badge')}</span>
@@ -177,15 +178,17 @@ function uploadCard(site) {
     </form></section>`;
 }
 
-/** The .env of a hosting site: on the hosting, or prepared here before the hosting is connected. */
+/** The .env of a hosting site (there, or prepared here before it is connected) or of a Laravel Rust site on its server,
+ * with the port its reverse proxy needs. */
 function envCard(site) {
   const e = (key, params) => t('sites.env.' + key, params);
   const env = site.env || {};
-  const status = env.on_hosting ? e('status_hosting') : env.pending ? e('status_dashboard') : e('status_none');
+  const status = env.on_server ? e('status_server') : env.on_hosting ? e('status_hosting') : env.pending ? e('status_dashboard') : e('status_none');
   return `<section class="card env-card"><div class="card__header"><div><h2 class="card__title">${icon('key')}${e('title', { file: esc(envName(env.file)) })}</h2>
-      <p class="small ${env.on_hosting || env.pending ? 'muted' : 'text-warning'}">${status}</p></div>
+      <p class="small ${env.on_server || env.on_hosting || env.pending ? 'muted' : 'text-warning'}">${status}</p></div>
     <button type="button" class="btn btn--outline btn--small" data-edit-env>${icon('edit')}${e('edit')}</button></div>
-    ${laravel(site) ? `<p class="small muted">${e('lead_laravel')}</p>` : ''}</section>`;
+    ${laravel(site) ? `<p class="small muted">${e('lead_laravel')}</p>` : ''}
+    ${site.rust && env.port ? `<p class="small">${e('rust_proxy', { port: env.port })}</p>` : ''}</section>`;
 }
 
 /** artisan commands of the live release, run inside PHP on the hosting (the hosting has no terminal). */
@@ -208,7 +211,7 @@ async function versionsTab(container, site, isCurrent, refresh = false) {
   const fromUploads = uploaded(site);
   container.innerHTML = `
   ${fromUploads ? uploadCard(site) : ''}
-  ${site.deploy_mode === 'hosting' && site.env && (laravel(site) || site.settings.backup_env_file) ? envCard(site) : ''}
+  ${site.env && (laravel(site) || site.rust || site.settings.backup_env_file) ? envCard(site) : ''}
   ${site.state === 'classic' ? `<section class="card adopt-card">
     <h2 class="card__title">${icon('package')}${t('sites.adopt.title')}</h2><p>${t(site.deploy_mode === 'hosting' ? 'sites.adopt.text_hosting' : 'sites.adopt.text')}</p>
     <label class="field"><span class="field__label">${t('sites.adopt.version')}</span>
@@ -356,7 +359,8 @@ async function uploadVersion(site, form, app) {
   }
 }
 
-/** Open the .env (password), edit it in a wide dialog and save it to the hosting (or keep it here until it connects). */
+/** Open the .env (password), edit it in a wide dialog and save it: to the hosting (or kept here until it connects), or to the
+ * server of a Laravel Rust site, which then restarts. */
 async function editEnv(site, app) {
   const e = (key, params) => t('sites.env.' + key, params);
   let password = '';
@@ -364,14 +368,15 @@ async function editEnv(site, app) {
     onSubmit: async (form) => { password = form.elements.password.value; return (await post(`sites/${site.id}/env/read`, { password })).data; } });
   if (!env) return;
   const text = env.exists ? env.content : (env.template || '');
-  const where = env.exists ? e(env.where === 'hosting' ? 'where_hosting' : 'where_dashboard') : e(env.template ? 'template' : 'empty');
+  const where = env.rust ? e(env.exists ? 'where_server' : 'template_rust')
+    : env.exists ? e(env.where === 'hosting' ? 'where_hosting' : 'where_dashboard') : e(env.template ? 'template' : 'empty');
   const saved = await formDialog({ title: e('title', { file: envName(env.file) }), wide: true, submitLabel: e('save'),
-    body: `<p class="small muted">${where}</p>${env.laravel ? `<p class="small muted">${e('laravel_hint')}</p>` : ''}
+    body: `<p class="small muted">${where}</p>${env.laravel ? `<p class="small muted">${e('laravel_hint')}</p>` : ''}${env.rust ? `<p class="small muted">${e('rust_hint')}</p>` : ''}
       <label class="field"><textarea name="content" rows="18" class="mono env-editor" spellcheck="false" autocomplete="off">${esc(text)}</textarea></label>`,
     onSubmit: async (form) => (await put(`sites/${site.id}/env`, { content: form.elements.content.value, password })).data });
   if (saved) {
-    toast(e(saved.where === 'hosting' ? 'saved_hosting' : 'saved_dashboard'), 'success', 7000);
-    app.reloadPage();
+    toast(e(saved.job ? 'saved_restart' : 'saved_' + saved.where), 'success', 7000);
+    if (saved.job) app.go(`/sites/${site.id}/jobs/${saved.job}`); else app.reloadPage();
   }
 }
 
