@@ -13,6 +13,11 @@ requests, so the hosting's PHP time limit is never reached.
 Laravel sites (hosting_app "laravel"): only public/ goes into the website folder; the application of every release,
 the .env and storage/ stay in the agent's data folder (outside the website folder when the hosting allows it), so they
 are never served, whatever the web server (Apache, LiteSpeed or nginx).
+
+Laravel Rust sites (hosting_app "rust") are laid out the same way, but their application is a program that has to keep
+running, which PHP cannot do: a small script of the agent does (RA_KEEPER in rollout-agent.php). When the website is on
+this server, this runner starts that script with a systemd unit; on another server (e.g. an office server that only its
+own network can open) the user adds one scheduled task in the panel. Everything else goes through the agent.
 """
 import base64
 import hashlib
@@ -29,12 +34,12 @@ import urllib.request
 import zipfile
 from urllib.parse import urlencode, urlsplit
 
-from . import __version__
+from . import __version__, system
 from .deploy import RUNNER_DIR, DeployError
 from .relay import Relay, RelayError, clock_proof, poll_message
 from .sites import release_pattern, site_url
 from .uploads import UploadError, long_path, pack, php_satisfies, prepare_tree, project_root, unpack
-from .util import VERSION, ensure_dir, exists, human_size, now, remove, sha256_file, stamp, version_key, write_private
+from .util import POSIX, VERSION, ensure_dir, exists, human_size, now, remove, sha256_file, stamp, version_key, write_private
 
 PRE = "_pre_rollout"
 TEMPLATE = os.path.join(RUNNER_DIR, "agent", "rollout-agent.php")
@@ -44,6 +49,7 @@ STATUS_SECONDS = 30
 LARAVEL_AGENT = "1.5.0"                  # the first agent that runs Laravel sites, edits .env, runs artisan, updates itself
 PAIR_AGENT = "1.5.5"                     # the first agent that derives its secret from its one-time key (nothing secret is sent)
 PULL_AGENT = "1.6.0"                     # the first agent that calls the dashboard itself (a hosting in another network)
+RUST_AGENT = "1.7.0"                     # the first agent that runs Laravel Rust sites
 PULL_CHUNK = 1 << 20                     # pieces through the dashboard: small enough for its PHP and proxies
 PROBE_SECONDS = 5                        # direct attempt when the agent calls the dashboard already
 ENV_LIMIT = 256 << 10
@@ -278,16 +284,21 @@ class Hosting(object):
     def is_laravel(site):
         return site.get("deploy_mode") == "hosting" and site.get("hosting_app") == "laravel"
 
+    @staticmethod
+    def is_rust(site):
+        return site.get("deploy_mode") == "hosting" and site.get("hosting_app") == "rust"
+
     def protect(self, site):
         """Names in the website folder that a release never replaces (Laravel: the storage link)."""
         return list(site.get("adopt_keep", [])) + (["storage"] if self.is_laravel(site) else [])
 
     def status_params(self, site):
-        return {"shared": site.get("shared", []), "protect": self.protect(site), "env_file": self.env_file(site)}
+        return {"shared": site.get("shared", []), "protect": self.protect(site), "env_file": self.env_file(site),
+                "rust": self.is_rust(site)}
 
     @staticmethod
     def env_file(site):
-        return site.get("backup_env_file") or ("@shared/.env" if site.get("hosting_app") == "laravel" else ".env")
+        return site.get("backup_env_file") or ("@shared/.env" if site.get("hosting_app") in ("laravel", "rust") else ".env")
 
     def client(self, site, timeout=120):
         secret = self.config.secret_of("agent_secrets", site["id"])
@@ -388,7 +399,16 @@ class Hosting(object):
             insecure = str(site.get("agent_url") or "").startswith("http://")
         return dict({k: status.get(k) for k in keys}, connected=True, url=site.get("agent_url"), error="", insecure=insecure,
                     outdated=agent_outdated(status.get("agent"), template_version()),
-                    self_update=not agent_outdated(status.get("agent"), LARAVEL_AGENT), **mode)
+                    self_update=not agent_outdated(status.get("agent"), LARAVEL_AGENT),
+                    program=self.program_info(site, status), **mode)
+
+    def program_info(self, site, status):
+        """Laravel Rust: does the script that keeps the program running run, and who starts it (None for other sites)?"""
+        if not self.is_rust(site):
+            return None
+        info = status.get("rust") or {}
+        return {"running": bool(info.get("alive")), "command": info.get("command") or "",
+                "automatic": bool(info.get("alive") or self.local_folder(site, status))}
 
     def mode_info(self, site):
         """direct: this runner opens the address of the agent; pull: the agent calls the dashboard (another network).
@@ -574,7 +594,7 @@ class Hosting(object):
             if hosted.get("exists") or pending is None:
                 where, exists_now, content = "hosting", bool(hosted.get("exists")), hosted.get("content") or ""
         result = {"exists": exists_now, "content": content, "where": where, "file": self.env_file(site),
-                  "laravel": self.is_laravel(site)}
+                  "laravel": self.is_laravel(site), "rust": self.is_rust(site)}
         if not exists_now:
             result["template"] = self.env_template(site)
         return result
@@ -697,6 +717,8 @@ class Hosting(object):
         if not VERSION.match(version or ""):
             raise DeployError("invalid version: %s" % version)
 
+        if self.is_rust(site):                                        # compiled into the program, which runs them itself
+            return {"version": version, "folder": "", "migrations": [], "kind": "rust"}
         archive = self.fetch_release(site, version, _Quiet())
         folder = (site.get("migrations_dir") or "database/migrations").strip("/") + "/"
         laravel = self.is_laravel(site)
@@ -883,13 +905,113 @@ class Hosting(object):
         self.artisan(site, client, version, command, log)
         return version
 
+    # ------------------------------------------------------------------ Laravel Rust
+    def local_folder(self, site, info):
+        """The agent's data folder when the website is on this server: its state.php is here and holds the site's secret."""
+        folder, secret = str(info.get("data_dir") or ""), self.config.secret_of("agent_secrets", site["id"])
+        path = os.path.join(folder, "state.php")
+        try:
+            if not secret or not os.path.isabs(folder) or not os.path.isfile(path):
+                return None
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return os.path.realpath(folder) if secret in f.read(8 << 20) else None
+        except OSError:
+            return None
+
+    def keep_running(self, site, client, log):
+        """The agent's script that keeps the program running must run: started here when the website is on this server."""
+        info = client.call("rust-state")
+        if info.get("alive"):
+            return
+        folder = self.local_folder(site, info)
+        if folder:
+            script = os.path.join(folder, "run", "run.sh").replace("\\", "/")
+            owners = {os.stat(p).st_uid for p in (folder, os.path.join(folder, "state.php"), script)}
+            if not re.match(r"^([A-Za-z]:)?/[A-Za-z0-9._/@+~-]+$", script):
+                raise DeployError("the folder %s has characters that a systemd unit cannot use" % folder)
+            user = ""
+            if POSIX:                                                # root never runs what the website's user can change
+                import pwd
+                if len(owners) != 1 or 0 in owners:
+                    raise DeployError("the data folder %s must belong to the user of PHP, not to root" % folder)
+                user = pwd.getpwuid(owners.pop()).pw_name
+            variables = {"ROLLOUT_SITE": site["id"], "ROLLOUT_KEEPER": script, "ROLLOUT_WEB_USER": user}
+            try:
+                system.run_hook(site, "hosting", "preset:laravel-rust", folder, variables, log, self.config["shell"], 120)
+            except system.CommandError as e:
+                log.error(str(e))
+            for _ in range(15):
+                info = client.call("rust-state")
+                if info.get("alive"):
+                    return
+                time.sleep(1)
+        raise DeployError("nothing keeps the Laravel Rust program running on the server of the website yet: add one scheduled task "
+                          "in its panel (aaPanel: Cron, type Shell Script, every 1 minute), then deploy again. The script: "
+                          + str(info.get("command")))
+
+    def rust_prepare(self, site, client, version, log):
+        log.step("Prepare the Laravel Rust application of %s (.env, storage/, public/ and index.php)" % version)
+        result = client.repeat("rust-prepare", {"version": version})
+        log.line("program: %s, on 127.0.0.1:%s of the website's server" % (result.get("program"), result.get("port")))
+        if not result.get("data_outside"):
+            log.line("the application stays in the agent's data folder inside the website folder (a hidden, random name)")
+        url, address = str(result.get("app_url") or ""), site_url(site)
+        if urlsplit(url).netloc.lower() != urlsplit(address).netloc.lower() or urlsplit(url).scheme != urlsplit(address).scheme:
+            log.line("note: APP_URL in the .env is %s but the website is opened as %s; in production the program only answers for "
+                     "APP_URL (change it in the .env when the health check fails)" % (url or "empty", address))
+
+    def rust_run(self, site, client, version, log, task=False):
+        """Run a release ("" = none), or its migrations (task), and wait until that is done."""
+        token = client.call("rust-run", {"version": version, "task": task})["token"]
+        if not version:
+            return
+        deadline = time.time() + int(self.config.get("hook_timeout_seconds", 3600) if task else 60)
+        while time.time() < deadline:
+            time.sleep(1)
+            info = client.call("rust-state", {"log": True})
+            if not info.get("alive"):
+                raise DeployError("the script that keeps the program running has stopped on the server of the website")
+            if task and info.get("done") == token:
+                for line in str(info.get("output") or "").splitlines():
+                    log.output(line)
+                if info.get("exit"):
+                    raise DeployError("%s migrate failed (exit code %s)" % (version, info["exit"]))
+                return
+            if not task and info.get("token") == token:
+                if info.get("state") == "running":
+                    log.line("the program of %s is running" % version)
+                    return
+                for line in str(info.get("log") or "").splitlines()[-30:]:
+                    log.output(line)
+                raise DeployError("the program of %s stopped right after its start (exit code %s)" % (version, info.get("code")))
+        raise DeployError("the program of %s did not %s in time" % (version, "finish its migrations" if task else "start"))
+
+    def works(self, site, version, log):
+        """After a switch (or a changed .env): start the program of a Laravel Rust site, then the health check."""
+        rust = self.is_rust(site)
+        if rust:
+            client = self.client(site)
+            log.step("Start the program" if version != PRE else "Stop the program")
+            try:
+                self.keep_running(site, client, log)
+                self.rust_run(site, client, "" if version == PRE else version, log)
+            except DeployError as e:
+                log.error(str(e))
+                return False
+        if version == PRE or self.deployer.healthy(site, version, log, self.fetcher(site)):
+            return True
+        if rust:
+            log.line("note: HTTP 404 means that the web server does not pass the address on: add Laravel's URL rewrite (aaPanel: "
+                     "Site, URL rewrite, laravel5). HTTP 400 means that APP_URL in the .env is another address.")
+        return False
+
     # ------------------------------------------------------------------ jobs
     def deploy(self, job, site, log, adopt=False):
         version = job["version"]
         client = self.client(site)
         info = client.call("status", self.status_params(site))
-        laravel = self.is_laravel(site)
-        info = self.require_agent(site, client, info, log, LARAVEL_AGENT if laravel else "0")
+        laravel, rust = self.is_laravel(site), self.is_rust(site)
+        info = self.require_agent(site, client, info, log, RUST_AGENT if rust else LARAVEL_AGENT if laravel else "0")
         current = info.get("current")
         again = bool(job["params"].get("redeploy")) and not adopt
         if version == current and not again:
@@ -906,7 +1028,9 @@ class Hosting(object):
         if not agent_outdated(info.get("agent"), LARAVEL_AGENT):
             self.push_pending_env(site, client, log)
         on_hosting = version in {r["version"] for r in info.get("releases") or []}
-        if not on_hosting:                                           # before the backup: a release that cannot run stops here
+        if rust:
+            self.keep_running(site, client, log)
+        elif not on_hosting:                                         # before the backup: a release that cannot run stops here
             self.check_php(site, self.fetch_release(site, version, log), info, log)
         if job["params"].get("backup", site.get("backup_before_deploy")) and (current or info.get("live")):
             self.backup(site, current, ("before adopting " if adopt else "before deploying ") + version, log, job["id"])
@@ -929,23 +1053,27 @@ class Hosting(object):
                 self.upload_release(site, client, version, log, info)
                 self.laravel_prepare(site, client, version, adopt, log)
             self.laravel_migrate(site, client, version, mode, log)
+        elif rust:                                                   # always: the program runs only those that are missing
+            self.rust_prepare(site, client, version, log)
+            log.step("Run the database migrations of %s (migrate --force)" % version)
+            self.rust_run(site, client, version, log, task=True)
         else:
             self.migrate(site, client, version, mode, log)
         if again:
             if laravel:
                 self.laravel_finish(site, client, version, log)
             self.forget_cache(site)
-            if not self.deployer.healthy(site, version, log, self.fetcher(site)):
+            if not self.works(site, version, log):
                 raise DeployError("health check failed for %s" % version)
             self.store.mark_activated(site["id"], version)
             return current, version
         switched = self.activate(site, client, version, log)
         previous = switched.get("previous")
-        if not self.deployer.healthy(site, version, log, self.fetcher(site)):
+        if not self.works(site, version, log):
             if previous:
                 log.step("Automatic rollback to " + ("the files from before" if previous == PRE else previous))
                 self.activate(site, client, previous, log)
-                ok = self.deployer.healthy(site, previous, log, self.fetcher(site)) if previous != PRE else True
+                ok = self.works(site, previous, log)
                 log.line("rollback done; " + ("site healthy again" if ok else "the site is still NOT healthy"))
                 raise DeployError("health check failed for %s; rolled back to %s" % (version, previous))
             raise DeployError("health check failed for " + version)
@@ -961,7 +1089,7 @@ class Hosting(object):
     def rollback(self, job, site, log):
         client = self.client(site)
         info = client.call("status", self.status_params(site))
-        if self.is_laravel(site):
+        if self.is_laravel(site) or self.is_rust(site):
             info = self.require_agent(site, client, info, log)
         current = info.get("current")
         target = job["version"] or self.rollback_target(site)
@@ -976,11 +1104,15 @@ class Hosting(object):
                               "database changes)" % target)
         if self.is_laravel(site):
             self.laravel_prepare(site, client, target, False, log)    # .env, storage/ and its public/index.php
+        elif self.is_rust(site):
+            self.rust_prepare(site, client, target, log)
         self.activate(site, client, target, log)
-        if not self.deployer.healthy(site, target, log, self.fetcher(site)):
+        if not self.works(site, target, log):
             if current:
                 log.step("Automatic rollback to " + current)
                 self.activate(site, client, current, log)
+                if self.is_rust(site):
+                    self.works(site, current, log)
             raise DeployError("health check failed for %s; %s is live again" % (target, current))
         self.store.mark_activated(site["id"], target)
         return current, target

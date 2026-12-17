@@ -143,8 +143,14 @@ health check. A safety backup of the current state is made first (on by default)
 
 ## Laravel Rust
 
-A [Laravel Rust](https://github.com/laravel/rust) application is one compiled program that serves HTTP itself, so it
-needs a server with the runner (a hosting cannot keep it running): a systemd unit keeps it running and the web server forwards the domain to it.
+A [Laravel Rust](https://github.com/laravel/rust) application is one compiled program that serves HTTP itself and has to
+keep running. There are two ways to install it, with the same release zip:
+
+- **Hosting / VM → Laravel Rust**, with the agent file, like a Laravel PHP site: no reverse proxy, no Running directory,
+  no port to choose, also for a server that only its own network can open. See
+  [HOSTING.md](HOSTING.md#laravel-rust).
+- **Full server → Laravel Rust**, described here: the runner of that server installs it and the web server forwards the
+  domain to it.
 
 **The release zip** holds the Linux program at its top level (`target/release/<name>` of `cargo build --release`, any
 name) next to `public/` (with `public/build/` from `npm run build`), `resources/views/`, `storage/` (its empty folders)
@@ -186,12 +192,11 @@ jobs:
           files: app-*.zip
 ```
 
-**The site**, without a terminal:
+**The site on a full server**, without a terminal:
 
 1. In the panel, a web site for the domain (aaPanel: PHP *Static*) with SSL, and a database unless the application uses
    SQLite. aaPanel's default pages (`index.html`, `404.html`, `502.html`) may stay in the folder.
-2. Add site → **Laravel Rust** (listed under both places; the runner of the server installs it either way), the
-   repository, asset pattern `app-v*.zip`.
+2. Add site → **Full server** → **Laravel Rust**, the repository, asset pattern `app-v*.zip`.
 3. On the site page, **Edit .env**. Before there is one, the editor offers the repository's `.env.example` of the newest
    release (or a short template) with production values, a new `APP_KEY`, `APP_URL` (the site's domain: in production
    other hosts get 400) and `SERVER_PORT` (a free port from 8001). Fill in `DATABASE_URL`
@@ -199,6 +204,7 @@ jobs:
    `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`) and what else the application needs. It is saved
    as `shared/.env`, readable by the web server user only; saving it for a live site restarts the application (job
    *Restart application*, with its health check).
+   It is refused while visitors can open files of the site's folder: then set the reverse proxy (next step) first.
 4. In the panel, a **reverse proxy** to the address shown under **Edit .env** (`http://127.0.0.1:<SERVER_PORT>`) that
    passes `Host` and `X-Forwarded-Proto $scheme`; in the application, `middleware.trust_proxies(["127.0.0.1"])` in
    `src/app.rs`, so it sees https and the visitor's address.

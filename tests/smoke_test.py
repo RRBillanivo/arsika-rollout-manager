@@ -664,6 +664,18 @@ def main():
               and not any(x["rust"] for x in doc["data"]["sites"] if x["id"] != "rust"), json.dumps(doc)[:300])
         status, doc = admin.delete("sites/rust", {"password": admin_password})
         check("Laravel Rust site removed", status == 200)
+        hosted = {"id": "rust2", "preset": "hosting-rust", "domain": "rust.test", "repo": "o/demo", "asset_pattern": "demo_v*.zip",
+                  "password": admin_password}
+        status, doc = admin.post("sites", dict(hosted, source="source"))
+        check("the source code of a release is refused for Laravel Rust", status == 422 and "source" in doc["error"]["fields"], json.dumps(doc)[:300])
+        status, doc = admin.post("sites", hosted)
+        check("Laravel Rust with the agent file", status == 201 and doc["data"]["hosting_app"] == "rust" and doc["data"]["state"] == "unpaired",
+              json.dumps(doc)[:300])
+        status, doc = admin.post("sites/rust2/env/read", {"password": admin_password})
+        check("its .env template leaves the port to the agent", status == 200 and "SERVER_PORT" not in doc["data"].get("template", "SERVER_PORT"),
+              json.dumps(doc)[:300])
+        status, doc = admin.delete("sites/rust2", {"password": admin_password})
+        check("and it is removed", status == 200)
 
         print("== other servers")
         if not OPENSSL:

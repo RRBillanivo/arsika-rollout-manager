@@ -69,6 +69,9 @@ DEFAULTS = {
     "upload_keep": 5,
 }
 
+PANEL_PAGES = ["index.html", "404.html", "502.html"]   # aaPanel puts them into a new site: not an installation to adopt
+RUST_WEB = "rollout-web"                               # made by the agent in a Laravel Rust release: what the website serves
+
 HOSTING = {
     "deploy_mode": "hosting",
     "web_user": "",
@@ -145,8 +148,7 @@ PRESETS = {
         "backup_env_file": ".env",
         "backup_paths": [".env", "storage/"],
         "backup_exclude": ["storage/framework/sessions", "storage/logs"],
-        # aaPanel's default pages: not an installation to adopt, and never served (the reverse proxy answers)
-        "adopt_keep": DEFAULTS["adopt_keep"] + ["index.html", "404.html", "502.html"],
+        "adopt_keep": DEFAULTS["adopt_keep"] + PANEL_PAGES,          # never served: the reverse proxy answers
     },
     "compose-build": dict(COMPOSE, label="Docker Compose: build the images from the release", compose_build=True),
     "compose-images": dict(COMPOSE, label="Docker Compose: pull ready-made images", compose_build=False),
@@ -158,6 +160,12 @@ PRESETS = {
     "hosting-laravel": dict(HOSTING, label="Hosting: Laravel (php artisan migrate without a terminal, composer on this server)",
                             hosting_app="laravel", docroot_target="public", shared=[], backup_env_file="@shared/.env",
                             backup_paths=["@shared/.env", "@shared/storage/app"], backup_exclude=[]),
+    # the website folder gets public/ and an index.php that passes requests on to the program; the agent's script keeps
+    # the program running (a systemd unit on this server, a scheduled task on another one)
+    "hosting-rust": dict(HOSTING, label="Hosting: Laravel Rust (with the agent file; needs a Linux server)", hosting_app="rust",
+                         docroot_target=RUST_WEB, shared=[], health_url="{site_url}/up", backup_env_file="@shared/.env",
+                         backup_paths=["@shared/.env", "@shared/storage/app"], backup_exclude=[],
+                         adopt_keep=HOSTING["adopt_keep"] + PANEL_PAGES),
     "rollout-manager": {
         "label": "Arsika Rollout Manager (this dashboard: updates itself and the runner of this server)",
         "repo": "RRBillanivo/arsika-rollout-manager",
@@ -332,14 +340,18 @@ def validate(data, site_roots, existing=None):
     site["agent_url"] = str(site["agent_url"] or "").strip()
     site["agent_mode"] = "pull" if (existing or {}).get("agent_mode") == "pull" else ""   # set when the agent connects
     site["hosting_app"] = str(site.get("hosting_app") or "").strip().lower()
-    if site["hosting_app"] not in ("", "laravel"):
-        errors["hosting_app"] = "Empty (plain files) or laravel."
+    if site["hosting_app"] not in ("", "laravel", "rust"):
+        errors["hosting_app"] = "Empty (plain files), laravel or rust."
     if site["deploy_mode"] == "hosting":
         site["reload_php_fpm"], site["services"], site["build"], site["activate"] = False, [], "", ""
         if site["hosting_app"] == "laravel" and site["docroot_target"] == ".":
             site["docroot_target"] = "public"                        # only public/ goes into the website folder
+        if site["hosting_app"] == "rust":
+            site["docroot_target"] = RUST_WEB
     else:
         site["hosting_app"] = ""
+    if site["source"] == "source" and (is_rust(site) or site["hosting_app"] == "rust"):
+        errors["source"] = "Laravel Rust needs the compiled program: choose the zip file of the release, not its source code."
     return site, errors
 
 

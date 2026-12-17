@@ -13,6 +13,7 @@ const ARCHIVES = '.zip,.rar,.7z,.tar,.tgz,.tbz2,.txz,.gz,.bz2,.xz';
 const uploaded = (site) => (site.settings ? site.settings.source : site.source) === 'upload';
 const envName = (file) => String(file || '.env').replace(/^@shared\//, '');        // Laravel: kept in the agent's data folder
 const laravel = (site) => site.deploy_mode === 'hosting' && site.settings && site.settings.hosting_app === 'laravel';
+const hostedRust = (site) => site.deploy_mode === 'hosting' && site.settings && site.settings.hosting_app === 'rust';
 
 /** The hosting's clock is off (its agent proved it): cicd signs with that time, the application there runs on it. */
 function clockBox(site) {
@@ -37,7 +38,7 @@ function header(site) {
         ${site.hosting && site.hosting.url ? `<span class="mono small">${icon('external-link')}${esc(site.hosting.url)}</span>` : ''}</p>
       <div class="badge-row">${site.server && !site.server.local ? serverBadge(site.server) : ''} ${stateBadge(site.state)} ${healthBadge(site.health)} ${versionPill(site.current_version, 'current')}
         ${site.deploy_mode === 'compose' ? `<span class="badge badge--failed">${icon('layers')}Docker Compose</span>` : ''}
-        ${site.deploy_mode === 'hosting' ? `<span class="badge badge--server">${icon('upload-cloud')}Hosting${laravel(site) ? ' · Laravel PHP' : ''}</span>` : ''}
+        ${site.deploy_mode === 'hosting' ? `<span class="badge badge--server">${icon('upload-cloud')}Hosting${laravel(site) ? ' · Laravel PHP' : hostedRust(site) ? ' · Laravel Rust' : ''}</span>` : ''}
         ${site.rust ? `<span class="badge badge--server">${icon('zap')}Laravel Rust</span>` : ''}
         ${uploaded(site) ? `<span class="badge badge--admin">${icon('upload')}${t('sites.upload.badge')}</span>` : ''}
         ${site.hosting && site.hosting.insecure ? `<span class="badge badge--yellow">${icon('alert')}${t('sites.hosting.insecure')}</span>` : ''}
@@ -71,12 +72,27 @@ function connectCard(site) {
   const check = (ok, text) => `<li class="${ok ? 'text-success' : 'text-warning'}">${icon(ok ? 'check' : 'alert')} ${text}</li>`;
   const prep = [];
   if (uploaded(site)) prep.push(check(!!site.latest_version, site.latest_version ? hs('prep_upload_ok', { version: esc(site.latest_version) }) : hs('prep_upload_none')));
-  if (laravel(site)) prep.push(check(!!(site.env && site.env.pending), site.env && site.env.pending ? hs('prep_env_ok') : hs('prep_env_none')));
+  if (laravel(site) || hostedRust(site)) prep.push(check(!!(site.env && site.env.pending), site.env && site.env.pending ? hs('prep_env_ok') : hs('prep_env_none')));
   return `<section class="card connect-card"><h2 class="card__title">${icon('upload-cloud')}${hs('title')}</h2><p>${hs('lead')}</p>
     ${prep.length ? `<p><b>${hs('prep_title')}</b></p><ul class="check-list">${prep.join('')}</ul>` : ''}
     <ol class="bullet-list">${tList('sites.hosting.steps').map((x) => `<li>${x}</li>`).join('')}</ol>
     <div class="action-row"><button type="button" class="btn btn--primary" data-agent-file>${icon('download')}${hs('download')}</button>
       <span class="small muted live-note">${icon('refresh')}${hs('waiting')}</span></div></section>`;
+}
+
+/**
+ * Laravel Rust on a hosting: the program must keep running. The runner starts it when the website is on its own server; on
+ * another one (e.g. an office server) the user adds one scheduled task in the panel, shown here until it runs.
+ */
+function programCard(site) {
+  const program = site.hosting && site.hosting.program;
+  if (!program || program.automatic) return '';
+  const p = (key) => t('sites.program.' + key);
+  return `<section class="card"><h2 class="card__title">${icon('zap')}${p('title')}</h2><p>${p('lead')}</p>
+    <ol class="bullet-list">${tList('sites.program.steps').map((x) => `<li>${x}</li>`).join('')}</ol>
+    <label class="field"><textarea class="mono" rows="4" readonly data-program-command>${esc(program.command)}</textarea></label>
+    <div class="action-row"><button type="button" class="btn btn--primary" data-copy-command>${icon('file')}${p('copy')}</button>
+      <button type="button" class="btn btn--outline" data-check-program>${icon('refresh')}${p('check')}</button></div></section>`;
 }
 
 /** The database changes a release brings to a hosting site, and how to apply them (adoption: they are there already). */
@@ -89,6 +105,7 @@ async function dbChanges(site, version, adopt) {
   } catch (error) {
     return `<div class="box box--yellow">${icon('alert')}<div>${esc(error.message)}</div></div>`;
   }
+  if (plan.kind === 'rust') return `<p class="small muted">${icon('database')} ${v('db_rust')}</p>`;
   const isLaravel = plan.kind === 'laravel';
   if (!plan.migrations.length) return `<p class="small muted">${icon('database')} ${v('db_none')}</p>`;
   return `<div class="db-changes"><p><b>${icon('database')} ${v(isLaravel ? 'db_title_laravel' : 'db_title', { n: plan.migrations.length, folder: plan.folder })}</b></p>
@@ -187,7 +204,7 @@ function envCard(site) {
   return `<section class="card env-card"><div class="card__header"><div><h2 class="card__title">${icon('key')}${e('title', { file: esc(envName(env.file)) })}</h2>
       <p class="small ${env.on_server || env.on_hosting || env.pending ? 'muted' : 'text-warning'}">${status}</p></div>
     <button type="button" class="btn btn--outline btn--small" data-edit-env>${icon('edit')}${e('edit')}</button></div>
-    ${laravel(site) ? `<p class="small muted">${e('lead_laravel')}</p>` : ''}
+    ${laravel(site) || hostedRust(site) ? `<p class="small muted">${e(laravel(site) ? 'lead_laravel' : 'lead_rust')}</p>` : ''}
     ${site.rust && env.port ? `<p class="small">${e('rust_proxy', { port: env.port })}</p>` : ''}</section>`;
 }
 
@@ -210,6 +227,7 @@ async function versionsTab(container, site, isCurrent, refresh = false) {
   const withAsset = releases.filter((r) => r.asset);
   const fromUploads = uploaded(site);
   container.innerHTML = `
+  ${programCard(site)}
   ${fromUploads ? uploadCard(site) : ''}
   ${site.env && (laravel(site) || site.rust || site.settings.backup_env_file) ? envCard(site) : ''}
   ${site.state === 'classic' ? `<section class="card adopt-card">
@@ -368,8 +386,8 @@ async function editEnv(site, app) {
     onSubmit: async (form) => { password = form.elements.password.value; return (await post(`sites/${site.id}/env/read`, { password })).data; } });
   if (!env) return;
   const text = env.exists ? env.content : (env.template || '');
-  const where = env.rust ? e(env.exists ? 'where_server' : 'template_rust')
-    : env.exists ? e(env.where === 'hosting' ? 'where_hosting' : 'where_dashboard') : e(env.template ? 'template' : 'empty');
+  const where = env.exists ? e({ hosting: 'where_hosting', server: 'where_server' }[env.where] || 'where_dashboard')
+    : e(env.rust ? 'template_rust' : env.template ? 'template' : 'empty');
   const saved = await formDialog({ title: e('title', { file: envName(env.file) }), wide: true, submitLabel: e('save'),
     body: `<p class="small muted">${where}</p>${env.laravel ? `<p class="small muted">${e('laravel_hint')}</p>` : ''}${env.rust ? `<p class="small muted">${e('rust_hint')}</p>` : ''}
       <label class="field"><textarea name="content" rows="18" class="mono env-editor" spellcheck="false" autocomplete="off">${esc(text)}</textarea></label>`,
@@ -417,6 +435,15 @@ export async function render(main, [siteId, tabName], app, isCurrent) {
       return;
     }
     if ('refreshReleases' in d) { await versionsTab(container, site, isCurrent, true); return; }
+    if ('checkProgram' in d) { app.reloadPage(); return; }
+    if ('copyCommand' in d) {
+      const text = container.querySelector('[data-program-command]');
+      text.select();                                                     // also without the clipboard (plain http)
+      if (navigator.clipboard) await navigator.clipboard.writeText(text.value);
+      else document.execCommand('copy');
+      toast(t('sites.program.copied'), 'success');
+      return;
+    }
     if (d.deploy) {
       target.disabled = true;
       const changes = await dbChanges(site, d.deploy, false);

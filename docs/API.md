@@ -27,7 +27,7 @@ POST/PUT/DELETE (token from `GET /app`); `X-Locale: id|en` for the message langu
 | GET | `/sites/{site}/jobs/{job}?offset=` | the job with its log from byte `offset` |
 | POST 🔒 | `/sites/{site}/agent-file` | hosting site: a new agent file `{filename, content}` with a new one-time key (the button of the file opens `APP_URL`) |
 | POST 🔒 | `/sites/{site}/agent/connect` | `{url}`: connect the uploaded agent file (directly, or through the dashboard when the runner cannot open `url`) |
-| GET | `/sites/{site}/plan?version=` | hosting site: the database changes of a release (`kind` `sql` or `laravel`; `migrations`: name, content, `pending` or `changed`) |
+| GET | `/sites/{site}/plan?version=` | hosting site: the database changes of a release (`kind` `sql`, `laravel` or `rust`; `migrations`: name, content, `pending` or `changed`) |
 | POST | `/sites/{site}/uploads` | `{name, size, version?}` → `{id, version, chunk_size}`: start uploading an archive (release source `upload`) |
 | POST | `/sites/{site}/uploads/{id}?offset=` | body: the bytes of one piece (`Content-Type: application/octet-stream`, with `X-CSRF-Token`) → `{received}` |
 | POST | `/sites/{site}/uploads/{id}/finish` | the upload job (unpack, clean, store) |

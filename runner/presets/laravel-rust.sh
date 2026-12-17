@@ -12,6 +12,8 @@
 #   activate      after the switch: systemd unit laravel-rust-<site> runs the program of current/ from current/ as the
 #                 web user; restarted on every deploy and rollback
 #   adopt-revert  after a failed adoption: stop and remove that unit
+#   hosting       a site installed through the agent file on this server: the same unit runs the agent's script
+#                 (ROLLOUT_KEEPER, see RA_KEEPER in runner/agent/rollout-agent.php), which runs the program
 #
 # Variables from the runner: ROLLOUT_SITE ROLLOUT_SITE_DIR ROLLOUT_RELEASE_DIR ROLLOUT_SHARED_DIR ROLLOUT_CURRENT_DIR
 #                            ROLLOUT_WEB_USER ROLLOUT_VERSION
@@ -60,19 +62,17 @@ build() {
     as_web_user "./$app" migrate --force
 }
 
-activate() {
-    cd "$ROLLOUT_RELEASE_DIR"
-    app="$(program)"
+unit() {   # working folder, command: write the unit when it changes, (re)start it, check that it stays
     desired="$MARK
 [Unit]
-Description=Laravel Rust application $ROLLOUT_SITE ($ROLLOUT_SITE_DIR/current)
+Description=Laravel Rust application $ROLLOUT_SITE ($1)
 After=network.target
 
 [Service]
 Type=simple
 User=${ROLLOUT_WEB_USER:-www}
-WorkingDirectory=$ROLLOUT_CURRENT_DIR
-ExecStart=$ROLLOUT_CURRENT_DIR/$app
+WorkingDirectory=$1
+ExecStart=$2
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -86,7 +86,7 @@ WantedBy=multi-user.target"
         printf '%s\n' "$desired" > "$UNIT_FILE"
         systemctl daemon-reload
         systemctl enable "$UNIT" >/dev/null 2>&1 || true
-        echo "unit $UNIT runs current/$app"
+        echo "unit $UNIT runs $2"
     fi
     echo "Restart $UNIT"
     systemctl restart "$UNIT"
@@ -95,6 +95,12 @@ WantedBy=multi-user.target"
         systemctl status --no-pager --lines=30 "$UNIT" || true
         echo "$UNIT is not running after the restart." >&2; exit 1
     fi
+}
+
+activate() {
+    cd "$ROLLOUT_RELEASE_DIR"
+    app="$(program)"
+    unit "$ROLLOUT_CURRENT_DIR" "$ROLLOUT_CURRENT_DIR/$app"
 }
 
 adopt_revert() {
@@ -109,6 +115,7 @@ adopt_revert() {
 case "$PHASE" in
     build) build ;;
     activate) activate ;;
+    hosting) unit "$(dirname "$ROLLOUT_KEEPER")" "/bin/sh $ROLLOUT_KEEPER keep" ;;
     adopt-revert) adopt_revert ;;
-    *) echo "usage: laravel-rust.sh build|activate|adopt-revert"; exit 2 ;;
+    *) echo "usage: laravel-rust.sh build|activate|adopt-revert|hosting"; exit 2 ;;
 esac

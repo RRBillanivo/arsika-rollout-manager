@@ -52,7 +52,7 @@ function card(site, showServer) {
     <div class="site-card__meta">
       ${showServer && site.server ? serverBadge(site.server) : ''}
       ${site.deploy_mode === 'compose' ? `<span class="badge badge--failed">${icon('layers')}Compose</span>` : ''}
-      ${site.deploy_mode === 'hosting' ? `<span class="badge badge--failed">${icon('upload-cloud')}Hosting${site.hosting_app === 'laravel' ? ' · Laravel PHP' : ''}</span>` : ''}
+      ${site.deploy_mode === 'hosting' ? `<span class="badge badge--failed">${icon('upload-cloud')}Hosting${({ laravel: ' · Laravel PHP', rust: ' · Laravel Rust' })[site.hosting_app] || ''}</span>` : ''}
       ${site.rust ? `<span class="badge badge--failed">${icon('zap')}Laravel Rust</span>` : ''}
       ${site.source === 'upload' ? `<span class="badge badge--admin">${icon('upload')}${t('sites.upload.badge')}</span>` : ''}
       ${site.state !== 'ready' ? stateBadge(site.state) : ''}

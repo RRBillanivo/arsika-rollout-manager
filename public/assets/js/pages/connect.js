@@ -44,8 +44,10 @@ export async function render(main, [siteId], app, isCurrent) {
       const { data: details } = await post(`sites/${site.id}/agent/connect`, { url: agent, password });
       const deployNow = form.elements.deploy_now && form.elements.deploy_now.checked;
       const version = details.latest_version;
-      const envMissing = details.settings && details.settings.hosting_app === 'laravel' && details.env && !details.env.on_hosting;
-      if (deployNow && version && details.state === 'empty' && !envMissing) {
+      const envMissing = details.settings && details.settings.hosting_app && details.env && !details.env.on_hosting;
+      const program = details.hosting && details.hosting.program;      // Laravel Rust on another server: a scheduled task first
+      const taskMissing = program && !program.automatic;
+      if (deployNow && version && details.state === 'empty' && !envMissing && !taskMissing) {
         const { data: job } = await post(`sites/${site.id}/jobs`, { type: 'deploy', version, params: { migrations: 'auto' }, password });
         toast(c('deploying', { name: site.name, version }), 'success', 8000);
         app.go(`/sites/${site.id}/jobs/${job.id}`);
@@ -53,6 +55,7 @@ export async function render(main, [siteId], app, isCurrent) {
       }
       if (deployNow && version && details.state === 'classic') toast(c('needs_adopt', { name: site.name }), 'info', 10000);
       else if (deployNow && version && envMissing) toast(c('needs_env', { name: site.name }), 'info', 10000);
+      else if (deployNow && version && taskMissing) toast(c('needs_task', { name: site.name }), 'info', 10000);
       else toast(c(details.hosting && details.hosting.mode === 'pull' ? 'done_pull' : 'done', { name: site.name }), 'success', 8000);
       app.go(`/sites/${site.id}`);
     } catch (error) {

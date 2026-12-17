@@ -15,6 +15,7 @@
  *                                      application of every release, only its public/ goes into the website folder
  *       releases/_pre_rollout/         the files that were live before the first installation
  *       shared/                        Laravel: .env and storage/ of the site
+ *       run/                           Laravel Rust: the script that keeps the program running, its log
  *
  * Every request except the page shown in the browser must be signed with the site's secret (HMAC-SHA256 over method,
  * path, timestamp, a one-time nonce and the body). The key written into this file only works once, to connect; the
@@ -24,13 +25,14 @@
  * Delete this file to disconnect the site.
  */
 
-const RA_VERSION = '1.6.1';
+const RA_VERSION = '1.7.0';
 const RA_SITE = '__RA_SITE__';
 const RA_DASHBOARD = '__RA_DASHBOARD__';
 const RA_PAIRING_KEY = '__RA_PAIRING_KEY__';
 const RA_WINDOW = 300;                  // seconds a signed request stays valid (hosting clocks drift a little)
 const RA_BUDGET = 20;                   // seconds of work per request; longer work continues in the next request
 const RA_PRE = '_pre_rollout';
+const RA_PROGRAM = "\x7fELF";          // how a compiled Linux program starts (Laravel Rust)
 const RA_POLL_SPAN = 50;               // seconds of one round of calls to the dashboard; the next round is a new request
 const RA_POLL_WAIT = 20;               // seconds the dashboard may hold one call while there is nothing to do
 
@@ -262,8 +264,10 @@ function ra_list(string $dir): array
 function ra_delete(string $path): bool
 {
     if (is_link($path) || is_file($path)) {
-        @chmod($path, 0644);
-        if (!@unlink($path) && ra_exists($path)) {
+        if (!is_link($path)) {                                       // chmod would change what the link points to
+            @chmod($path, 0644);
+        }
+        if (!@unlink($path) && !(is_link($path) && @rmdir($path)) && ra_exists($path)) {       // Windows: a link to a folder
             throw new RaError(500, 'delete', 'cannot delete ' . $path);
         }
         return true;
@@ -507,7 +511,7 @@ function ra_status(array &$state, array $p): array
         'live' => count(ra_live(ra_protected($p['protect'] ?? []), $shared, null)), 'journal' => !empty($state['journal']),
         'migrations' => $state['migrations'] ?? (object)[],
         'env' => !empty($p['env_file']) && is_file(ra_path((string)$p['env_file'])),
-    ];
+    ] + (empty($p['rust']) ? [] : ['rust' => ra_rust_state($state)]);
 }
 
 function ra_rel_list($items): array
@@ -1636,6 +1640,395 @@ function ra_artisan(array &$state, array $p): array
     return ['status' => $status, 'output' => ra_clip($stray . $text)];
 }
 
+// ------------------------------------------------------------------ Laravel Rust (one program that keeps running)
+
+/**
+ * run/run.sh in the data folder: PHP cannot keep a program running (and hostings disable exec), so this script does. A
+ * systemd unit starts it (when the runner is on this server), or a scheduled task of the panel every minute. It reads
+ * "wanted" (token, version, program) and "task" (id, version, program: the migrations) and answers in "state" and "done".
+ */
+const RA_KEEPER = <<<'SH'
+#!/bin/sh
+# Written by Arsika Rollout Manager: keeps the Laravel Rust program of this website running. Started by a systemd unit
+# ("keep") or by a scheduled task every minute; a start while it is running already ends at once.
+cd "$(dirname "$0")" || exit 1
+home=$(cd .. && pwd -P)
+now=0 pid="" have="" said="" born=0 next=0 tick=0
+
+beat() { now=$(date +%s); echo "$now" > beat; }
+
+if [ "${1:-}" != keep ]; then
+    last=0
+    { read -r last < beat; } 2>/dev/null
+    age=$(( $(date +%s) - ${last:-0} ))
+    [ "$age" -gt -20 ] && [ "$age" -lt 20 ] && exit 0
+    nohup sh ./run.sh keep </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
+
+stop() {                                       # ask the program to end, after 20 seconds make it end
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2>/dev/null
+    n=0
+    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 1; beat; n=$((n + 1)); done
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    pid=""
+}
+
+run() {                                        # version, program, arguments: in the release, with the site's .env and storage/
+    cd "$home/releases/$1" || exit 1
+    ln -sfn ../../shared/.env .env
+    [ -L storage ] || rm -rf storage
+    ln -sfn ../../shared/storage storage
+    program="./$2"
+    shift 2
+    SERVER_HOST=127.0.0.1 SERVER_PORT="$port" exec "$program" "$@"
+}
+
+echo "$$" > keeper
+: > started
+beat
+{ read -r port < port; } 2>/dev/null
+{ read -r pid < pid; } 2>/dev/null                 # left by a script that was killed: only if it is this site's program
+case "$(readlink "/proc/${pid:-none}/cwd" 2>/dev/null)" in "$home"/releases/*) stop ;; esac
+pid=""
+trap 'stop; rm -f beat; exit 0' TERM INT
+
+while :; do
+    beat
+    owner=""
+    { read -r owner < keeper; } 2>/dev/null
+    [ "$owner" = "$$" ] || { stop; exit 0; }       # another start took over
+    [ run.sh -nt started ] && { stop; exec sh ./run.sh keep; }      # the agent wrote a newer script
+
+    id="" version="" program="" finished=""
+    { read -r id version program < task; } 2>/dev/null
+    { read -r finished code < done; } 2>/dev/null
+    if [ -n "$program" ] && [ "$id" != "$finished" ]; then
+        (run "$version" "$program" migrate --force) </dev/null > output 2>&1 &
+        job=$!
+        while kill -0 "$job" 2>/dev/null; do sleep 1; beat; done
+        wait "$job"
+        echo "$id $?" > done
+    fi
+
+    token="" version="" program=""
+    { read -r token version program < wanted; } 2>/dev/null
+    if [ "$token" != "$have" ]; then
+        stop
+        have=$token next=0
+    fi
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid"
+        echo "$have exited $?" > state
+        pid="" next=$((now + 3))
+    fi
+    if [ -z "$pid" ] && [ -n "$program" ] && [ "$now" -ge "$next" ]; then
+        (run "$version" "$program") </dev/null >> log 2>&1 &
+        pid=$! born=$now said=""
+        echo "$pid" > pid
+    fi
+    if [ -n "$pid" ] && [ -z "$said" ] && [ "$((now - born))" -ge 2 ]; then
+        echo "$have running 0" > state
+        said=1
+    fi
+
+    if [ "$((tick % 150))" -eq 0 ]; then           # about every 5 minutes
+        [ -n "$(find log -size +10240k 2>/dev/null)" ] && { cp log log.old; : > log; }
+        url=""
+        { read -r url < poll; } 2>/dev/null        # this website calls the dashboard (another network): keep it calling
+        [ -n "$url" ] && { curl -ks -m 10 -o /dev/null "$url" 2>/dev/null & }
+    fi
+    tick=$((tick + 1))
+    sleep 2
+done
+SH;
+
+/** Write a small file of the script's folder only when it changes. */
+function ra_rust_file(string $name, string $content): void
+{
+    $file = ra_dir('run') . '/' . $name;
+    if ((string)@file_get_contents($file) !== $content) {
+        ra_write_file($file, $content);
+    }
+}
+
+/** The script with its port, whether it runs, and the line for a scheduled task that starts it. */
+function ra_rust_state(array &$state, array $p = []): array
+{
+    if (empty($state['rust_port'])) {                               // of 127.0.0.1 only; sites start at different places
+        $first = abs(crc32(RA_SITE)) % 900;
+        for ($i = 0; $i < 900 && empty($state['rust_port']); $i++) {
+            $port = 8001 + ($first + $i) % 900;
+            $used = ra_disabled('fsockopen') ? false : @fsockopen('127.0.0.1', $port, $errno, $error, 0.5);
+            if ($used === false) {
+                $state['rust_port'] = $port;
+            } else {
+                fclose($used);
+            }
+        }
+        if (empty($state['rust_port'])) {
+            throw new RaError(500, 'no_port', 'no free port between 8001 and 8900 for the program');
+        }
+    }
+    ra_rust_file('port', $state['rust_port'] . "\n");
+    ra_rust_file('poll', ($state['pull']['mode'] ?? '') === 'pull' ? ra_url() . "?poll=run\n" : '');
+    ra_rust_file('run.sh', RA_KEEPER . "\n");
+    $dir = ra_dir('run');
+    $words = function (string $name) use ($dir): array {
+        return array_pad(explode(' ', trim((string)@file_get_contents($dir . '/' . $name))), 3, '');
+    };
+    list($token, $now, $code) = $words('state');
+    list($done, $exit) = $words('done');
+    $tail = function (string $name) use ($dir): string {
+        $size = (int)@filesize($dir . '/' . $name);
+        return $size ? (string)@file_get_contents($dir . '/' . $name, false, null, max(0, $size - 6000)) : '';
+    };
+    $script = $dir . '/run.sh';
+    $result = ['alive' => abs(time() - (int)$words('beat')[0]) < 30, 'port' => $state['rust_port'], 'script' => $script,
+               // root (a panel's scheduled task) never runs the script itself: it belongs to the user of PHP
+               'command' => "F='" . $script . "'; if [ \"\$(id -u)\" = 0 ]; then runuser -u \"\$(ls -ld \"\$F\" | awk '{print \$3}')\" -- sh \"\$F\"; else sh \"\$F\"; fi",
+               'token' => $token, 'state' => $now, 'code' => (int)$code, 'done' => $done, 'exit' => (int)$exit, 'data_dir' => ra_data()];
+    if (!empty($p['log'])) {
+        $result['output'] = $tail('output');
+        $result['log'] = $tail('log');
+    }
+    return $result;
+}
+
+/** The one Linux program at the top of a release (cargo build --release: target/release/<name>). */
+function ra_rust_program(string $version): string
+{
+    $release = ra_data() . '/releases/' . $version;
+    $found = [];
+    foreach (ra_list($release) as $name) {
+        if (is_file($release . '/' . $name) && !is_link($release . '/' . $name)
+            && (string)@file_get_contents($release . '/' . $name, false, null, 0, strlen(RA_PROGRAM)) === RA_PROGRAM) {
+            $found[] = $name;
+        }
+    }
+    if (count($found) !== 1 || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $found[0])) {
+        throw new RaError(422, 'no_program', count($found) > 1 ? 'two programs at the top of release ' . $version . ' (' . implode(', ', $found)
+            . '): keep only the application\'s' : 'no Linux program at the top of release ' . $version . ': the zip needs the compiled program '
+            . '(target/release/<name>) next to public/ and resources/; the source code of a release cannot run');
+    }
+    @chmod($release . '/' . $found[0], 0755);
+    return $found[0];
+}
+
+/** Copy a folder; false when the time of this request ran out (call again: what is there already is skipped). */
+function ra_copy(string $from, string $to): bool
+{
+    if (!is_dir($to) && !@mkdir($to, 0755, true) && !is_dir($to)) {
+        throw new RaError(500, 'write', 'cannot create ' . $to);
+    }
+    foreach (ra_list($from) as $name) {
+        if (!ra_left()) {
+            return false;
+        }
+        if (is_dir($from . '/' . $name)) {
+            if (!ra_copy($from . '/' . $name, $to . '/' . $name)) {
+                return false;
+            }
+        } elseif ((!is_file($to . '/' . $name) || filesize($to . '/' . $name) !== filesize($from . '/' . $name))
+            && !@copy($from . '/' . $name, $to . '/' . $name)) {
+            throw new RaError(500, 'write', 'cannot write ' . $to . '/' . $name);
+        }
+    }
+    return true;
+}
+
+/** index.php of the website: passes every request that is not a file of public/ on to the program on this server. */
+function ra_rust_front(int $port, string $version): string
+{
+    $template = <<<'PHP'
+<?php
+// Written by Arsika Rollout Manager for release %VERSION%: passes the request on to the Laravel Rust program, which only
+// listens on this server. The program, its .env and storage/ are in the data folder of the site's agent.
+function rollout_stop($status, $text)
+{
+    http_response_code($status);
+    header('Content-Type: text/html; charset=utf-8');
+    header('Retry-After: 5');
+    exit('<!doctype html><meta charset="utf-8"><title>' . $status . '</title><p>' . $text . '</p>');
+}
+
+/** The fields of $_POST or $_FILES as [name, value], with the names of the form: a[k][m], and a[] in a plain list. */
+function rollout_fields($name, $value, array &$fields)
+{
+    if (!is_array($value)) {
+        $fields[] = [$name, (string)$value];
+        return;
+    }
+    $list = array_keys($value) === range(0, count($value) - 1) && !array_filter($value, 'is_array');
+    foreach ($value as $key => $item) {
+        rollout_fields($name . '[' . ($list ? '' : $key) . ']', $item, $fields);
+    }
+}
+
+$uri = (string)$_SERVER['REQUEST_URI'];
+$method = (string)$_SERVER['REQUEST_METHOD'];
+if ($uri === '' || $uri[0] !== '/' || !preg_match('/^[A-Z]+$/', $method)) {
+    rollout_stop(400, 'Bad request');
+}
+$secure = !in_array(strtolower((string)($_SERVER['HTTPS'] ?? '')), ['', 'off'], true)
+    || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';        // behind a CDN or another proxy
+$host = (string)($_SERVER['HTTP_HOST'] ?? '');
+$through = (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+$headers = ['Host: ' . $host, 'Expect:', 'X-Forwarded-Host: ' . $host, 'X-Forwarded-Proto: ' . ($secure ? 'https' : 'http'),
+            'X-Forwarded-For: ' . ($through === '' ? '' : $through . ', ') . ($_SERVER['REMOTE_ADDR'] ?? '')];
+$own = ['HOST', 'EXPECT', 'CONNECTION', 'KEEP_ALIVE', 'PROXY_CONNECTION', 'TE', 'TRAILER', 'TRANSFER_ENCODING', 'UPGRADE',
+        'CONTENT_LENGTH', 'CONTENT_TYPE', 'FORWARDED', 'PROXY'];
+foreach ($_SERVER as $key => $value) {
+    $name = substr($key, 5);
+    if (strncmp($key, 'HTTP_', 5) === 0 && !in_array($name, $own, true) && strncmp($name, 'X_FORWARDED_', 12) !== 0) {
+        $headers[] = str_replace('_', '-', $name) . ': ' . $value;
+    }
+}
+if (!isset($_SERVER['HTTP_AUTHORIZATION']) && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+    $headers[] = 'Authorization: ' . $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+}
+
+$type = (string)($_SERVER['CONTENT_TYPE'] ?? '');
+$body = fopen('php://temp', 'w+b');
+if ($method === 'POST' && stripos($type, 'multipart/form-data') === 0) {      // PHP has read the form: write it again
+    if (!$_POST && !$_FILES && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 1024) {
+        rollout_stop(413, 'The upload is larger than PHP allows (post_max_size).');
+    }
+    $boundary = 'rollout-' . bin2hex(random_bytes(16));
+    $type = 'multipart/form-data; boundary=' . $boundary;
+    $quote = function ($text) {
+        return '"' . str_replace(['"', "\r", "\n"], ['%22', '%0D', '%0A'], $text) . '"';
+    };
+    $fields = [];
+    foreach ($_POST as $name => $value) {
+        rollout_fields($name, $value, $fields);
+    }
+    foreach ($fields as $field) {
+        fwrite($body, '--' . $boundary . "\r\nContent-Disposition: form-data; name=" . $quote($field[0]) . "\r\n\r\n" . $field[1] . "\r\n");
+    }
+    foreach ($_FILES as $name => $file) {
+        $parts = ['tmp_name' => [], 'name' => [], 'type' => [], 'error' => []];
+        foreach ($parts as $part => $none) {
+            rollout_fields($name, $file[$part], $parts[$part]);
+        }
+        foreach ($parts['tmp_name'] as $i => $field) {
+            $error = (int)$parts['error'][$i][1];
+            if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+                rollout_stop(413, 'The file is larger than PHP allows (upload_max_filesize).');
+            }
+            $upload = $error === UPLOAD_ERR_OK ? fopen($field[1], 'rb') : false;
+            if ($upload) {
+                fwrite($body, '--' . $boundary . "\r\nContent-Disposition: form-data; name=" . $quote($field[0]) . '; filename='
+                    . $quote($parts['name'][$i][1]) . "\r\nContent-Type: " . ($parts['type'][$i][1] ?: 'application/octet-stream') . "\r\n\r\n");
+                stream_copy_to_stream($upload, $body);
+                fwrite($body, "\r\n");
+            }
+        }
+    }
+    fwrite($body, '--' . $boundary . "--\r\n");
+} else {
+    stream_copy_to_stream(fopen('php://input', 'rb'), $body);
+}
+$size = ftell($body);
+rewind($body);
+if ($type !== '') {
+    $headers[] = 'Content-Type: ' . $type;
+}
+
+if (function_exists('ini_set')) {
+    ini_set('zlib.output_compression', '0');
+}
+while (ob_get_level() > 0) {
+    ob_end_clean();
+}
+header_remove();
+$status = 0;
+$curl = curl_init('http://127.0.0.1:%PORT%' . $uri);
+$options = [CURLOPT_HTTPHEADER => $headers, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_PROXY => '', CURLOPT_PATH_AS_IS => true,
+    CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+    CURLOPT_HEADERFUNCTION => function ($curl, $line) use (&$status) {
+        $text = trim($line);
+        if (preg_match('#^HTTP/\S+ (\d{3})#', $text, $match)) {
+            $status = (int)$match[1];
+            if ($status >= 200) {
+                http_response_code($status);
+            }
+        } elseif ($status >= 200 && strpos($text, ':') !== false
+            && !preg_match('/^(connection|keep-alive|transfer-encoding|date|server)\s*:/i', $text)) {
+            header($text, false, $status);
+        }
+        return strlen($line);
+    },
+    CURLOPT_WRITEFUNCTION => function ($curl, $data) {
+        echo $data;
+        flush();
+        return connection_aborted() ? 0 : strlen($data);
+    }];
+$options[CURLOPT_CUSTOMREQUEST] = $method;
+if ($method === 'HEAD') {
+    $options[CURLOPT_NOBODY] = true;
+} elseif ($size > 0 || in_array($method, ['POST', 'PUT', 'PATCH'], true)) {
+    $options += [CURLOPT_UPLOAD => true, CURLOPT_INFILESIZE => $size, CURLOPT_READFUNCTION => function ($curl, $file, $length) use ($body) {
+        return (string)fread($body, $length);
+    }];
+}
+curl_setopt_array($curl, $options);
+if (curl_exec($curl) === false && $status === 0) {
+    rollout_stop(503, 'Aplikasi sedang dinyalakan. Muat ulang halaman ini sebentar lagi.<br>The application is starting. Reload this page in a moment.');
+}
+
+PHP;
+    return strtr($template, ['%VERSION%' => preg_replace('/[^0-9A-Za-z._+-]/', '', $version), '%PORT%' => (string)$port]);
+}
+
+/** Before the switch: storage/ of the site, and what the release brings into the website folder (a copy of its public/,
+ * the program reads its own, and index.php). */
+function ra_rust_prepare(array &$state, array $p): array
+{
+    $version = ra_version((string)($p['version'] ?? ''));
+    $release = ra_data() . '/releases/' . $version;
+    $shared = ra_dir('shared');
+    if (!function_exists('curl_init') || ra_disabled('curl_exec')) {
+        throw new RaError(422, 'no_curl', 'enable the PHP extension curl: the website passes its requests on to the program with it');
+    }
+    $program = ra_rust_program($version);
+    if (!is_file($shared . '/.env')) {
+        throw new RaError(422, 'no_env', 'the .env of the site is not set yet: fill it in the dashboard (site page, .env) and deploy again');
+    }
+    if (!is_dir($shared . '/storage') && is_dir($release . '/storage') && !is_link($release . '/storage')) {
+        @rename($release . '/storage', $shared . '/storage');
+    }
+    ra_laravel_skeleton($shared . '/storage');
+    $port = ra_rust_state($state)['port'];
+    $web = __DIR__;                                                  // the live release has its files there already
+    if ($version !== ($state['current'] ?? null)) {
+        $web = $release . '/rollout-web';
+        if (is_dir($release . '/public') && !ra_copy($release . '/public', $web)) {
+            return ['done' => false];
+        }
+        if (!is_file($web . '/.htaccess')) {                          // Apache and LiteSpeed; nginx: the panel's URL rewrite
+            ra_write_file($web . '/.htaccess', "DirectoryIndex index.php\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n"
+                . "    RewriteCond %{HTTP:Authorization} .\n    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]\n"
+                . "    RewriteCond %{REQUEST_FILENAME} !-d\n    RewriteCond %{REQUEST_FILENAME} !-f\n    RewriteRule ^ index.php [L]\n</IfModule>\n");
+        }
+    }
+    ra_write_file($web . '/index.php', ra_rust_front($port, $version));
+    return ['done' => true, 'program' => $program, 'port' => $port, 'app_url' => (string)(ra_env($shared . '/.env')['APP_URL'] ?? ''),
+            'data_outside' => strpos(ra_data(), __DIR__ . '/') !== 0];
+}
+
+/** Ask the script to run a release ("" = none), or (task) its migrations; ra_rust_state() tells how it went. */
+function ra_rust_run(array &$state, array $p): array
+{
+    $token = bin2hex(random_bytes(6));
+    $version = (string)($p['version'] ?? '');
+    $line = $version === '' ? $token : $token . ' ' . ra_version($version) . ' ' . ra_rust_program(ra_version($version));
+    ra_rust_file(empty($p['task']) ? 'wanted' : 'task', $line . "\n");
+    return ['token' => $token];
+}
+
 // ------------------------------------------------------------------ a hosting in another network: this file calls the dashboard
 
 /** PHP can make HTTP requests: curl, or PHP's http stream (allow_url_fopen). */
@@ -2048,6 +2441,7 @@ function ra_handle(array $request, string $body, array $query): array
             'self-update' => 'ra_self_update', 'env-read' => 'ra_env_read', 'env-write' => 'ra_env_write',
             'laravel-prepare' => 'ra_laravel_prepare', 'laravel-finish' => 'ra_laravel_finish',
             'laravel-migrations' => 'ra_laravel_migrations', 'artisan' => 'ra_artisan', 'fetch' => 'ra_fetch',
+            'rust-state' => 'ra_rust_state', 'rust-prepare' => 'ra_rust_prepare', 'rust-run' => 'ra_rust_run',
         ];
         if (!isset($handlers[$action])) {
             throw new RaError(404, 'unknown_action', 'unknown action: ' . $action);

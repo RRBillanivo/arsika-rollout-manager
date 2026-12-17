@@ -4,14 +4,17 @@ The program reads shared/.env (linked into the release that runs). Before there 
 .env.example of the newest GitHub release's tag, or a short one, with production values, a new APP_KEY, the site's
 domain and a free port. Saving it for a site that is live restarts the program (job "restart", see worker.py)."""
 import base64
+import http.client
 import os
 import re
+import secrets
 import socket
 
 from .deploy import DeployError
 from .github import GitHubError
 from .hosting import ENV_LIMIT, set_env
-from .sites import layout, release_pattern
+from .sites import layout, release_pattern, site_url
+from .system import local_get
 from .util import chown_tree, ensure_dir, parse_env, write_private
 
 PORTS = range(8001, 9000)
@@ -79,6 +82,7 @@ def free_port(sites):
 
 
 def env_template(site, sites, github):
+    """``sites``: the other Laravel Rust sites of this server, or None on a hosting (its agent chooses the port)."""
     text = ""
     if site.get("source") != "upload":
         try:
@@ -87,10 +91,14 @@ def env_template(site, sites, github):
         except GitHubError:                # no .env.example, or GitHub does not answer: the short template
             pass
     text = text.replace("\r\n", "\n") if text.strip() else TEMPLATE
-    values = {"APP_ENV": "production", "APP_DEBUG": "false", "SERVER_PORT": str(free_port(sites)),
-              "APP_KEY": '"base64:%s"' % base64.b64encode(os.urandom(32)).decode()}
-    if site.get("domain"):
-        values["APP_URL"] = "https://" + site["domain"]
+    values = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": '"base64:%s"' % base64.b64encode(os.urandom(32)).decode()}
+    if sites is None:
+        text = re.sub(r"^(# .*port.*\n)?SERVER_(HOST|PORT)=.*\n", "", text, flags=re.M | re.I)
+    else:
+        values["SERVER_PORT"] = str(free_port(sites))
+    address = site_url(site) or ("https://" + site["domain"] if site.get("domain") else "")
+    if address:
+        values["APP_URL"] = address
     url = re.search(r"^DATABASE_URL=(.*)$", text, re.M)
     if url and LOGIN.match(url.group(1)):
         values["DATABASE_URL"] = LOGIN.sub(r"\1USER:PASSWORD@", url.group(1))
@@ -105,6 +113,24 @@ def env_read(site, sites, github):
     return result
 
 
+def public(site):
+    """Can a visitor open a file of shared/ (a new site in a panel, before its reverse proxy is set)?"""
+    name = "rollout-%s.txt" % secrets.token_hex(8)
+    probe = os.path.join(layout(site)["shared"], name)
+    with open(probe, "w") as f:
+        f.write(name)
+    try:
+        for scheme in ("http", "https"):
+            try:
+                if name in local_get("%s://%s/shared/%s" % (scheme, site["domain"], name), timeout=3)[1]:
+                    return True
+            except (OSError, http.client.HTTPException):             # no web server on this port
+                pass
+        return False
+    finally:
+        os.unlink(probe)
+
+
 def env_write(site, content):
     content = str(content or "").replace("\r\n", "\n")
     if len(content.encode("utf-8")) > ENV_LIMIT or "\x00" in content:
@@ -112,5 +138,9 @@ def env_write(site, content):
     env_text(site)                                                   # refuses a link
     path = env_path(site)
     ensure_dir(os.path.dirname(path))                                # also the site folder, when the panel has not made it
+    if site.get("domain") and public(site):
+        raise DeployError("the .env was not saved: the website hands out the files of its folder, so everyone could read it. "
+                          "First set the website's reverse proxy to http://127.0.0.1:%s (aaPanel: Site, Reverse proxy), then save "
+                          "again" % (parse_env(content).get("SERVER_PORT") or DEFAULT_PORT))
     write_private(path, content if content.endswith("\n") else content + "\n")
     chown_tree(path, site.get("web_user"))                           # the program runs as this user

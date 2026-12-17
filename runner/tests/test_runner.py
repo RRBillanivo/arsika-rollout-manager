@@ -28,11 +28,14 @@ the .env prepared in the dashboard and sent when the agent connects, only public
 php artisan migrate inside PHP, the plan of migrations, artisan jobs, rollback, editing the .env, composer on the runner
 when vendor/ is missing, the PHP version check, the agent replacing itself, adopting a Laravel website, the hidden data
 folder. Laravel Rust (fake program and hooks): finding the program, the .env from the dashboard (template, free port, saved
-before the first deployment, restart of a live site)."""
+before the first deployment, restart of a live site). Laravel Rust with the agent file only (the program is a script):
+the program kept running by the agent's script, started by the runner or by a scheduled task, requests and form uploads
+passed on unchanged, update, failed program, failed migration, rollback."""
 import base64
 import getpass
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -62,8 +65,10 @@ from arsika_rollout_manager.compose import ComposeError  # noqa: E402
 from arsika_rollout_manager.config import Config  # noqa: E402
 from arsika_rollout_manager.deploy import Deployer, DeployError, merge_user_ini  # noqa: E402
 from arsika_rollout_manager import hosting as hosting_module  # noqa: E402
-from arsika_rollout_manager.hosting import AgentClient, AgentError, artisan_command, pair_secret, valid_agent_url  # noqa: E402
+from arsika_rollout_manager.hosting import (AgentClient, AgentError, Hosting, artisan_command, pair_secret,  # noqa: E402
+                                            valid_agent_url)
 from arsika_rollout_manager import relay as relay_module  # noqa: E402
+from arsika_rollout_manager import rust as rust_module  # noqa: E402
 from arsika_rollout_manager.relay import Relay, RelayError, clock_proof  # noqa: E402
 from arsika_rollout_manager.server import Api, ThreadingServer, serve  # noqa: E402
 from arsika_rollout_manager.sites import preset  # noqa: E402
@@ -294,8 +299,8 @@ class RunnerTest(unittest.TestCase):
         job = self.call("POST", "/v1/sites/%s/jobs" % site, {"type": job_type, "version": version, "params": params or {}, "actor": "test"})
         return self.wait_job(job, expect)
 
-    def wait_job(self, job, expect="succeeded"):
-        for _ in range(300):
+    def wait_job(self, job, expect="succeeded", timeout=30):
+        for _ in range(timeout * 10):
             current = self.call("GET", "/v1/jobs/%d" % job["id"])
             if current["status"] in ("succeeded", "failed"):
                 break
@@ -2430,6 +2435,286 @@ class LaravelHostingTest(UploadMixin, unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(docroot, hidden[0], "releases")))
 
 
+# stands in for a compiled Laravel Rust program: a shell script that starts this server (a Linux program cannot run here)
+RUST_PROGRAM = """
+import http.server, json, os, sys
+env = dict(line.rstrip("\\n").split("=", 1) for line in open(".env") if "=" in line)
+version = open("VERSION").read()
+if sys.argv[1:] == ["migrate", "--force"]:
+    print("migrating", version, flush=True)
+    with open("storage/app/migrated.txt", "a") as f:
+        f.write(version + "\\n")
+    sys.exit(3 if "migration" in version else 0)
+if "crash" in version:
+    print("cannot start", flush=True)
+    sys.exit(7)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        status = {"/up": 200, "/go": 302, "/none": 204}.get(self.path, 200 if self.path.startswith("/echo") else 404)
+        doc = {"version": version, "name": env.get("APP_NAME"), "method": self.command, "path": self.path, "body": body.decode("latin-1"),
+               "headers": {k.lower(): v for k, v in self.headers.items()}}
+        payload = json.dumps(doc).encode()
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/up")
+        self.send_header("Set-Cookie", "a=1; HttpOnly")
+        self.send_header("Set-Cookie", "b=2")
+        self.send_header("Content-Type", "application/json")
+        if status != 204:
+            self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if status != 204 and self.command != "HEAD":
+            self.wfile.write(payload)
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = answer
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer((os.environ["SERVER_HOST"], int(os.environ["SERVER_PORT"])), Handler).serve_forever()
+"""
+
+
+def rust_files(version):
+    return {"app/kas": "#!/bin/sh\n#fake\nexec \"%s\" resources/server.py \"$@\"\n" % sys.executable.replace("\\", "/"),
+            "app/resources/server.py": RUST_PROGRAM, "app/VERSION": version, "app/public/css/app.css": "css " + version,
+            "app/storage/app/.gitignore": "*"}
+
+
+@unittest.skipUnless(PHP, "PHP is needed to run the hosting agent")
+class RustHostingTest(UploadMixin, unittest.TestCase):
+    """A Laravel Rust site installed with the agent file only: the agent's script runs the program, the website passes its
+    requests on."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="rollout-hrust-")
+        cls.docroot = os.path.join(cls.tmp, "home", "kas")
+        os.makedirs(cls.docroot)
+        for name in ("index.html", "404.html", "502.html"):                        # what aaPanel puts into a new site
+            open(os.path.join(cls.docroot, name), "w").close()
+        template = os.path.join(cls.tmp, "agent.php")
+        with open(hosting_module.TEMPLATE, encoding="utf-8") as f, open(template, "w", encoding="utf-8", newline="\n") as out:
+            out.write(f.read().replace('"\\x7fELF"', '"#!/bin/sh\\n#fake"'))
+        presets = os.path.join(cls.tmp, "presets")
+        os.makedirs(presets)
+        with open(os.path.join(presets, "laravel-rust.sh"), "w", newline="\n") as f:    # instead of the systemd unit
+            f.write('echo "phase $1"; nohup sh "$ROLLOUT_KEEPER" keep </dev/null >/dev/null 2>&1 &\n')
+        cls.patches = [mock.patch.object(hosting_module, "TEMPLATE", template), mock.patch.object(system, "PRESET_DIR", presets),
+                       mock.patch.dict(os.environ, {"MSYS": "winsymlinks:nativestrict"})]
+        for patch in cls.patches:
+            patch.start()
+        cls.php, cls.port = php_server(cls.docroot, AAPANEL_PHP)
+        cls.github = FakeGitHub()
+        for version in ("1.0.0", "1.1.0", "1.2.0-crash", "1.3.0-migration"):
+            cls.github.publish(version, rust_files(version), repo="o/kas", asset="app-v%s.zip" % version)
+        cls.github.files["o/kas/.env.example?ref=v1.3.0-migration"] = (
+            "APP_NAME=Kas\nAPP_ENV=local\nAPP_URL=http://localhost\n\n# The port the program listens on\nSERVER_PORT=8000\n")
+        UploadMixin.runner(cls(), "hrust", github_api="http://127.0.0.1:%d" % cls.github.port, site_roots=[cls.tmp])
+
+    @classmethod
+    def tearDownClass(cls):
+        stop(cls.server, cls.github.server)
+        cls.worker.stopping = True
+        cls.worker.wake.set()
+        cls.stop_script()
+        cls.php.terminate()
+        cls.php.wait(10)
+        for patch in cls.patches:
+            patch.stop()
+        time.sleep(0.5)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def data(cls, *parts):
+        return os.path.join(cls.tmp, "home", ".rollout-agent-kas", *parts)
+
+    @classmethod
+    def stop_script(cls):
+        """As systemd or a shutdown stops it: the program ends with it."""
+        if os.path.exists(cls.data("run", "keeper")):
+            subprocess.run([SHELL, "-c", 'p=$(cat "$0/keeper"); kill $p; for i in $(seq 40); do kill -0 $p 2>/dev/null || exit 0; sleep 0.5; done',
+                            cls.data("run").replace("\\", "/")], timeout=60)
+
+    def job(self, job_type, version=None, params=None, expect="succeeded"):
+        job = self.call("POST", "/v1/sites/kas/jobs", {"type": job_type, "version": version, "params": params or {}, "actor": "test"})
+        return self.wait_job(job, expect, timeout=120)
+
+    def request(self, path, method="GET", data=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body=data, headers=headers or {})
+        response = connection.getresponse()
+        return response, response.read()
+
+    def echo(self, *args, **kwargs):
+        return json.loads(self.request(*args, **kwargs)[1].decode())
+
+    # ---------- tests (run in order) ----------
+    def test_00_prepare_and_connect(self):
+        wrong = self.call("POST", "/v1/sites", {"preset": "hosting-rust", "id": "kas", "repo": "o/kas", "source": "source"}, expect=422)
+        self.assertIn("source", wrong["error"]["fields"])                                      # the source code cannot run
+        site = self.call("POST", "/v1/sites", {"preset": "hosting-rust", "id": "kas", "repo": "o/kas", "domain": "kas.example.com",
+                                               "asset_pattern": "app-v*.zip"})
+        self.assertEqual((site["state"], site["hosting_app"], site["rust"]), ("unpaired", "rust", False))
+        env = self.call("GET", "/v1/sites/kas/env")
+        self.assertEqual((env["rust"], env["where"]), (True, "dashboard"))
+        self.assertIn("APP_NAME=Kas\nAPP_ENV=production\nAPP_URL=https://kas.example.com\n", env["template"])
+        self.assertNotIn("SERVER_PORT", env["template"])                               # the agent chooses the port
+        self.call("PUT", "/v1/sites/kas/env", {"content": "APP_NAME=Kas\nAPP_URL=http://127.0.0.1:%d\n" % self.port})
+        agent = self.call("POST", "/v1/sites/kas/agent-file", {"dashboard": "https://dash.example.com"})
+        with open(os.path.join(self.docroot, agent["filename"]), "w", encoding="utf-8", newline="\n") as f:
+            f.write(agent["content"])
+        details = self.call("POST", "/v1/sites/kas/agent/connect", {"url": "http://127.0.0.1:%d/%s" % (self.port, agent["filename"])})
+        self.assertEqual((details["state"], details["env"]["on_hosting"]), ("empty", True))         # the panel's pages do not count
+        program = details["hosting"]["program"]
+        self.assertEqual((program["running"], program["automatic"]), (False, True))                 # this runner can start it
+
+    def test_01_another_server_needs_one_scheduled_task(self):
+        with mock.patch.object(Hosting, "local_folder", lambda *args: None):
+            program = self.call("GET", "/v1/sites/kas")["hosting"]["program"]
+            self.assertEqual((program["running"], program["automatic"]), (False, False))
+            job = self.job("deploy", "1.0.0", expect="failed")
+            self.assertIn("add one scheduled task", job["message"])
+            self.assertNotIn("Upload the release", job["log"]["text"])                              # before anything changes
+            for _ in range(2):                                                                      # the task, every minute
+                subprocess.run([SHELL, "-c", program["command"]], timeout=30, check=True)
+                time.sleep(4)
+                with open(self.data("run", "keeper")) as f:
+                    keeper = f.read()
+            self.assertTrue(self.call("GET", "/v1/sites/kas")["hosting"]["program"]["running"])
+            job = self.job("deploy", "1.0.0")
+        with open(self.data("run", "keeper")) as f:
+            self.assertEqual(f.read(), keeper)                                                      # the second start ended at once
+        self.assertIn("migrating 1.0.0", job["log"]["text"])
+        self.assertIn("the program of 1.0.0 is running", job["log"]["text"])
+        self.assertNotIn("APP_URL in the .env is", job["log"]["text"])
+        self.assertEqual(self.echo("/echo")["name"], "Kas")
+        self.assertEqual(self.request("/css/app.css")[1], b"css 1.0.0")                             # by the web server itself
+        self.assertFalse({".env", "kas", "storage", "resources", "VERSION"} & set(os.listdir(self.docroot)))
+
+    def test_02_requests_arrive_as_they_were_sent(self):
+        response, body = self.request("/echo/a%20b?x=1&y[]=2", headers={"Cookie": "s=1", "X-Forwarded-For": "1.2.3.4", "X-Forwarded-Proto": "https",
+                                                                        "X-Forwarded-Port": "99", "X-XSRF-TOKEN": "t"})
+        doc = json.loads(body.decode())
+        self.assertEqual((doc["method"], doc["path"], doc["version"]), ("GET", "/echo/a%20b?x=1&y[]=2", "1.0.0"))
+        headers = doc["headers"]
+        self.assertEqual((headers["host"], headers["cookie"], headers["x-xsrf-token"]), ("127.0.0.1:%d" % self.port, "s=1", "t"))
+        self.assertEqual((headers["x-forwarded-for"], headers["x-forwarded-proto"]), ("1.2.3.4, 127.0.0.1", "https"))
+        self.assertNotIn("x-forwarded-port", headers)
+        self.assertEqual(response.msg.get_all("Set-Cookie"), ["a=1; HttpOnly", "b=2"])
+        self.assertEqual(response.getheader("Content-Type"), "application/json")
+        response, body = self.request("/go")
+        self.assertEqual((response.status, response.getheader("Location")), (302, "/up"))
+        self.assertEqual(self.request("/none")[0].status, 204)
+        self.assertEqual(self.request("/missing")[0].status, 404)
+        self.assertEqual(self.request("/up", method="HEAD")[1], b"")
+        doc = self.echo("/echo", method="PUT", data=b'{"a":"\xc3\xa9"}', headers={"Content-Type": "application/json"})
+        self.assertEqual((doc["method"], doc["body"].encode("latin-1"), doc["headers"]["content-type"]), ("PUT", b'{"a":"\xc3\xa9"}', "application/json"))
+        doc = self.echo("/echo", method="POST", data=b"a=1&b=2", headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(doc["body"], "a=1&b=2")
+        self.assertEqual(self.echo("/echo", method="POST")["headers"]["content-length"], "0")
+        self.assertEqual(self.echo("/echo", method="DELETE")["method"], "DELETE")
+
+    def test_03_forms_with_files(self):
+        part = '--b\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n'
+        file = '; filename="%s"\r\nContent-Type: image/png'
+        form = (part % ("amount", "", "5000") + part % ("tags[]", "", "x") + part % ("tags[]", "", "y") + part % ("user[name]", "", "Ana")
+                + part % ("proof", file % "bukti.png", "\x89PNG\r\n\x00data") + part % ("more[]", file % "1.png", "one")
+                + part % ("more[]", file % "2.png", "two") + part % ("empty", '; filename=""\r\nContent-Type: application/octet-stream', "") + "--b--\r\n")
+        doc = self.echo("/echo", method="POST", data=form.encode("latin-1"), headers={"Content-Type": "multipart/form-data; boundary=b"})
+        boundary = re.match(r"multipart/form-data; boundary=(\S+)$", doc["headers"]["content-type"]).group(1)
+        sent = [p.split("\r\n\r\n", 1) for p in doc["body"].split("--" + boundary)[1:-1]]
+        self.assertEqual([(re.search(r' name="([^"]*)"(?:; filename="([^"]*)")?', head).groups(), text[:-2]) for head, text in sent], [
+            (("amount", None), "5000"), (("tags[]", None), "x"), (("tags[]", None), "y"), (("user[name]", None), "Ana"),
+            (("proof", "bukti.png"), "\x89PNG\r\n\x00data"), (("more[]", "1.png"), "one"), (("more[]", "2.png"), "two")])
+        self.assertIn("Content-Type: image/png", sent[4][0])
+
+    def test_04_update_on_this_server(self):
+        self.stop_script()                                                                          # e.g. the server restarted
+        self.assertEqual(self.request("/up")[0].status, 503)
+        job = self.job("deploy", "1.1.0")
+        self.assertIn("phase hosting", job["log"]["text"])                                           # started by this runner
+        self.assertEqual(self.echo("/echo")["version"], "1.1.0")
+        self.assertEqual(self.request("/css/app.css")[1], b"css 1.1.0")
+        with open(self.data("shared", "storage", "app", "migrated.txt")) as f:
+            self.assertEqual(f.read().split(), ["1.0.0", "1.1.0"])                                   # storage/ stays the same
+
+    def test_05_a_release_that_does_not_work_changes_nothing(self):
+        job = self.job("deploy", "1.2.0-crash", expect="failed")
+        self.assertIn("cannot start", job["log"]["text"])
+        self.assertIn("exit code 7", job["log"]["text"])
+        self.assertIn("rolled back to 1.1.0", job["message"])
+        self.assertEqual(self.echo("/echo")["version"], "1.1.0")
+        job = self.job("deploy", "1.3.0-migration", expect="failed")
+        self.assertIn("exit code 3", job["message"])
+        self.assertEqual(self.echo("/echo")["version"], "1.1.0")
+
+    def test_06_saving_the_env_restarts_the_program(self):
+        env = self.call("GET", "/v1/sites/kas/env")
+        saved = self.call("PUT", "/v1/sites/kas/env", {"content": env["content"].replace("APP_NAME=Kas", "APP_NAME=Baru"), "actor": "boss"})
+        self.assertEqual(self.wait_job({"id": saved["job"]}, timeout=120)["message"], "restarted with the new .env")
+        self.assertEqual(self.echo("/echo")["name"], "Baru")
+
+    def test_07_rollback_backup_and_old_releases(self):
+        self.job("rollback")
+        self.assertEqual(self.echo("/echo")["version"], "1.0.0")
+        self.assertEqual(self.request("/css/app.css")[1], b"css 1.0.0")
+        job = self.job("backup")
+        self.job("restore", params={"backup_id": job["message"].split()[-1], "safety_backup": False})
+        self.assertEqual(self.echo("/echo")["version"], "1.0.0")
+        self.job("delete-release", "1.1.0")                                                          # its links, not what they point to
+        for path in (".env", "storage/app/migrated.txt"):
+            self.assertTrue(os.path.isfile(self.data("shared", *path.split("/"))), path)
+        self.assertEqual(self.request("/up")[0].status, 200)
+
+    def test_08_a_server_that_only_its_own_network_can_open(self):
+        """An office server with a local address: its agent calls the dashboard, one scheduled task starts the program."""
+        office = os.path.join(self.tmp, "office", "kas")
+        os.makedirs(office)
+        port = free_port()
+        agent_php = php_server(office, AAPANEL_PHP + ["-d", "max_execution_time=15"], port)[0]
+        web, web_port = php_server(office, AAPANEL_PHP)                              # one request at a time each
+        dashboard = FakeDashboard(self.client)
+        folder = os.path.join(self.tmp, "office", ".rollout-agent-office", "run")
+        poller = None
+        try:
+            with mock.patch.object(Hosting, "local_folder", lambda *args: None):
+                self.call("POST", "/v1/sites", {"preset": "hosting-rust", "id": "office", "repo": "o/kas", "asset_pattern": "app-v*.zip",
+                                                "health_url": "http://127.0.0.1:%d/up" % web_port})
+                self.call("PUT", "/v1/sites/office/env", {"content": "APP_NAME=Kantor\n"})
+                agent = self.call("POST", "/v1/sites/office/agent-file", {"dashboard": dashboard.url})
+                with open(os.path.join(office, agent["filename"]), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(agent["content"])
+                url = "http://127.0.0.1:%d/%s" % (port, agent["filename"])
+                urllib.request.urlopen(url, timeout=30).read()
+                poller = Poller(url)                                                  # the open page
+                for _ in range(100):
+                    if self.worker.hosting.relay.online("office", key="pairing"):
+                        break
+                    time.sleep(0.2)
+                details = self.call("POST", "/v1/sites/office/agent/connect", {"url": "http://127.0.0.1:1/" + agent["filename"]})
+                program = details["hosting"]["program"]
+                self.assertEqual((details["hosting"]["mode"], program["running"], program["automatic"]), ("pull", False, False))
+                subprocess.run([SHELL, "-c", program["command"]], timeout=30, check=True)
+                time.sleep(3)
+                with open(os.path.join(folder, "poll")) as f:
+                    self.assertEqual(f.read().strip(), url + "?poll=run")             # the script keeps the agent calling
+                job = self.wait_job(self.call("POST", "/v1/sites/office/jobs", {"type": "deploy", "version": "1.1.0"}), timeout=120)
+            self.assertIn("from the hosting (its agent)", job["log"]["text"])
+            with urllib.request.urlopen("http://127.0.0.1:%d/echo" % web_port, timeout=30) as response:
+                doc = json.loads(response.read().decode())
+            self.assertEqual((doc["name"], doc["version"]), ("Kantor", "1.1.0"))
+        finally:
+            if poller:
+                poller.stop()
+            subprocess.run([SHELL, "-c", 'kill $(cat "$0/keeper"); sleep 5', folder.replace("\\", "/")], timeout=60)
+            for proc in (agent_php, web):
+                proc.terminate()
+                proc.wait(10)
+            stop(dashboard.server)
+
+
+
 class LaravelRustPresetTest(unittest.TestCase):
     """Preset laravel-rust: its settings, and how its build hook finds the compiled program (systemd and a Linux program
     cannot run here: the fake program only has the ELF signature)."""
@@ -2556,6 +2841,18 @@ class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
             self.assertEqual(f.read(), "root only")
         self.add("php", "php.example.com", preset="php-app")
         self.call("GET", "/v1/sites/php/env", expect=409)
+
+    def test_an_env_that_visitors_could_open_is_refused(self):
+        self.add("kas", "kas.example.com")
+
+        def hands_out_files(url, timeout=10):                              # the panel's new site, before its reverse proxy
+            with open(os.path.join(self.path, *url.split("/")[3:])) as f:
+                return 200, f.read()
+
+        with mock.patch.object(rust_module, "local_get", hands_out_files):
+            refused = self.call("PUT", "/v1/sites/kas/env", {"content": "SERVER_PORT=8001\n"}, expect=422)
+        self.assertIn("http://127.0.0.1:8001", refused["error"]["message"])
+        self.assertEqual(os.listdir(os.path.join(self.path, "shared")), [])
 
 
 if __name__ == "__main__":

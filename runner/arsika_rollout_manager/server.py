@@ -566,21 +566,28 @@ class Api(object):
         if is_rust(record):
             others = [s for s in self.store.sites() if is_rust(s) and s["id"] != site]
             return rust.env_read(record, others, self.site_github(record))
-        return self.hosting.env_read(self.hosting_site(site))
+        record = self.hosting_site(site)
+        result = self.hosting.env_read(record)
+        if "template" in result and self.hosting.is_rust(record):
+            result["template"] = rust.env_template(record, None, self.site_github(record))
+        return result
 
     def env_write(self, site, query, data):
         record = self.get_site(site)
-        if is_rust(record):
-            if self.store.active_job(site):
-                raise ApiError(409, "busy", "a job of this site is queued or running")
+        on_hosting = not is_rust(record)
+        if on_hosting:
+            record = self.hosting_site(site)
+        program = not on_hosting or self.hosting.is_rust(record)
+        if program and self.store.active_job(site):
+            raise ApiError(409, "busy", "a job of this site is queued or running")
+        if on_hosting:
+            result = self.hosting.env_write(record, data.get("content"))
+            self.hosting.forget_cache(record)
+        else:
             rust.env_write(record, data.get("content"))
-            job = None
-            if self.deployer.state(record) == "ready":                   # the program reads its .env when it starts
-                job = self.worker.submit(site, "restart", None, {}, str(data.get("actor") or "")[:80] or None)
-            return {"where": "server", "saved": True, "job": job}
-        record = self.hosting_site(site)
-        result = self.hosting.env_write(record, data.get("content"))
-        self.hosting.forget_cache(record)
+            result = {"where": "server", "saved": True, "job": None}
+        if program and self.ops(record).state(record) == "ready":        # the program reads its .env when it starts
+            result["job"] = self.worker.submit(site, "restart", None, {}, str(data.get("actor") or "")[:80] or None)
         return result
 
     @staticmethod

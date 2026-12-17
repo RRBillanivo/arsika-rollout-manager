@@ -3,6 +3,30 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.0] — 2026-12-17
+
+### Added
+- **Laravel Rust on a hosting, with the agent file like Laravel PHP**: Hosting / VM → Laravel Rust, fill in the `.env`, put
+  the agent file into the website folder, connect, deploy. No reverse proxy, no Running directory, no port to choose: the
+  website's `index.php` passes requests (forms and uploads too) on to the program, which only listens on its own server.
+  The `.env` and `storage/` stay in the agent's data folder.
+- A small script of the agent keeps the program running, runs its migrations and restarts it when the `.env` is saved. The
+  runner starts it with a systemd unit when the website is on its server; on any other server, also one without a public
+  address, the site page shows one scheduled task to paste into the panel.
+
+### Changed
+- *Laravel Rust* under *Hosting / VM* is this new kind; the one that needs a reverse proxy is only under *Full server*.
+  Sites added before stay as they are.
+- Laravel Rust refuses the source code of a release (it cannot run): only the zip with the compiled program.
+- The agent is 1.7.0.
+
+### Security
+- *Full server*, Laravel Rust: the `.env` is not saved while visitors can open files of the site's folder (a new site in a
+  panel before its reverse proxy is set).
+
+### Fixed
+- The agent no longer changes the permissions of the target when it deletes a symbolic link of an old release.
+
 ## [1.9.0] — 2026-12-17
 
 ### Changed

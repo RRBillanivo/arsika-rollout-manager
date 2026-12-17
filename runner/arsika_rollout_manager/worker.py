@@ -158,7 +158,7 @@ class Worker(object):
             if job["params"].get("safety_backup", True):
                 self.hosting.backup(site, version, "before restoring " + backup_id, log, job["id"])
             replaced = self.hosting.restore(site, backup_id, log)
-            if not self.deployer.healthy(site, version, log):
+            if not self.hosting.works(site, version, log):
                 raise DeployError("data restored, but the health check failed; the replaced files are kept on the hosting in %s" % replaced)
             self.hosting.clear_replaced(site, replaced)
             return version, version, "restored backup " + backup_id
@@ -192,10 +192,14 @@ class Worker(object):
 
     def job_restart(self, job, site, log):
         """Start the application of a Laravel Rust site again with its changed .env (submitted when the .env is saved)."""
-        version = self.deployer.current_version(site)
-        self.deployer.activate(site, version, log)
-        if not self.deployer.healthy(site, version, log):
-            raise DeployError("the application runs with the new .env, but the health check failed: check the .env")
+        version = self.ops(site).current_version(site)
+        if self.hosting.is_hosting(site):
+            ok = self.hosting.works(site, version, log)
+        else:
+            self.deployer.activate(site, version, log)
+            ok = self.deployer.healthy(site, version, log)
+        if not ok:
+            raise DeployError("the application was started with the new .env, but it does not work: check the .env")
         return version, version, "restarted with the new .env"
 
     def job_artisan(self, job, site, log):

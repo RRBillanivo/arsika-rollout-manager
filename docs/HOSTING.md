@@ -20,8 +20,9 @@ is split into short requests, so PHP's time limit is never reached: updates take
 server, but they are automatic.
 
 Any kind of website works: plain HTML/CSS/JS, the build of a front-end framework (`dist/`), PHP applications and
-**Laravel** ([below](#laravel)). Sites that need a background service (a Python engine, a queue worker, a listener
-that runs all the time …) need a full server (VPS / VM with the runner) for that part.
+**Laravel** ([below](#laravel)), also **Laravel Rust** on a Linux server ([below](#laravel-rust)). Sites that need
+another background service (a Python engine, a queue worker, a listener that runs all the time …) need a full server
+(VPS / VM with the runner) for that part.
 
 ## Requirements
 
@@ -42,7 +43,7 @@ that runs all the time …) need a full server (VPS / VM with the runner) for th
    - *Static website*: HTML, CSS, JS or built files; nothing is shared between versions, no database.
    - *PHP website*: `.env` is shared and holds the database settings.
    - *Laravel PHP*: see [below](#laravel).
-   - *Laravel Rust*: installed by the runner instead of the agent, see [SITES.md](SITES.md#laravel-rust).
+   - *Laravel Rust*: see [below](#laravel-rust).
 
    With GitHub, fill in the repository (with its read-only token for a private one); with Upload there is nothing
    to fill in: the versions are uploaded on the site page (zip, rar, 7z, tar.gz; see
@@ -182,6 +183,46 @@ laravel5**), otherwise only `/` answers.
 **Adopting** a Laravel website that was uploaded by hand into the website folder takes over its `.env` (copied into
 `shared/`) and its `storage/` (moved into `shared/` when the website switches).
 
+## Laravel Rust
+
+A [Laravel Rust](https://github.com/laravel/rust) application is one compiled Linux program that has to keep running. It is
+installed like a Laravel PHP site: choose **Hosting / VM → Laravel Rust**, fill in the `.env`, put the agent file into the
+website folder, connect, deploy. The release zip is the one described in [SITES.md](SITES.md#laravel-rust) (the program at
+its top level next to `public/`, `resources/`, `storage/`); the source code of a release cannot run.
+
+```
+visitor ── web server ──> index.php (written by the agent) ── 127.0.0.1:<port> ──> the program
+                          files of public/ directly            .env and storage/ in the agent's data folder
+```
+
+- The website needs **PHP with the extension curl** (aaPanel: choose a PHP version for the site, not *Static*): `index.php`
+  passes every request that is not a file of `public/` on to the program, with the visitor's address, `Host` and
+  `X-Forwarded-Proto`; uploads are limited by `upload_max_filesize` and `post_max_size`. No reverse proxy and no Running
+  directory. In the application: `middleware.trust_proxies(["127.0.0.1"])` in `src/app.rs`.
+- With nginx the site needs Laravel's rewrite (aaPanel: **Site → URL rewrite → laravel5**), as for Laravel PHP.
+- The port is chosen by the agent (8001 to 8900, only on 127.0.0.1) and given to the program; `SERVER_HOST` and
+  `SERVER_PORT` in the `.env` are not used.
+- `APP_URL` must be the address visitors open (scheme too): in production the program answers other hosts with 400.
+
+**What keeps the program running.** PHP cannot, so the agent writes a small script (`run/run.sh` in its data folder). It
+starts the program of the live version as the user of PHP, starts it again when it stops, runs `migrate --force` for a
+new version, and restarts it when the `.env` is saved in the dashboard. The script itself is started
+
+- **automatically**, when the website is on the server of the dashboard (or on another server with the runner that
+  manages the site): the runner writes the systemd unit `laravel-rust-<site>`;
+- by **one scheduled task**, when the website is on any other server, e.g. an office server with a local address
+  ([A hosting in another network](#a-hosting-in-another-network)): after connecting, the site page shows the command to paste into
+  the panel (aaPanel: **Cron**, type *Shell Script*, every 1 minute). The task also starts the program after a reboot and
+  keeps the agent calling the dashboard, so no second task is needed. Started by root it drops to the user of PHP.
+
+A hosting that allows neither scheduled tasks nor programs of its own cannot run Laravel Rust.
+
+**A deployment** uploads the release, runs its migrations (a failed one stops the deployment, the running version stays),
+puts `public/` and `index.php` into the website folder, starts the new program and checks `/up`; when that fails, the
+previous version comes back. What the program writes is in `run/log` (the job log shows its last lines when it stops).
+When the site is removed from the dashboard the program goes on: remove the scheduled task, or
+`systemctl disable --now laravel-rust-<site>`.
+
 ## What lives where on the hosting
 
 ```
@@ -193,6 +234,7 @@ public_html/                          the live files of the current version, plu
     releases/<version>/               releases that are not live (for a rollback)
     releases/_pre_rollout/            the files from before the first installation
     shared/                           Laravel: .env and storage/
+    run/                              Laravel Rust: the script that keeps the program running, its log
     env-previous/                     the last five versions of the .env saved from the dashboard
 ```
 
@@ -268,10 +310,13 @@ backups for them); big databases take longer.
 | The clock of the hosting is … ahead of / behind the cicd server | cicd adapts, but the application on the hosting runs on that clock: enable NTP (`timedatectl set-ntp true`). A Proxmox VM whose clock is a few hours off: VM → Options → *Use local time for RTC* = No |
 | the file .env with the database settings is not on the hosting | The site has database changes or backups but its environment file is missing: upload it, or fill it in with **Edit .env** |
 | the .env of the site is not set yet | Laravel: **Edit .env** on the site page, then deploy again |
+| nothing keeps the Laravel Rust program running … | Add the scheduled task shown on the site page, wait a minute, deploy again |
+| the program … stopped right after its start | Its last lines are in the job log: often the database settings in the `.env`, or `GLIBC_x.y not found` (built on a newer Linux than the server) |
+| Laravel Rust: HTTP 400 in the health check | `APP_URL` in the `.env` is not the address of the website |
 | the release needs PHP … and the hosting runs PHP … | Choose a newer PHP version in the hosting's panel |
 | composer is not installed on the dashboard's server | The release has no `vendor/`: upload the project with `vendor/`, or install composer on the dashboard's server |
 | rar archives are unpacked with bsdtar … | Install `libarchive-tools` on the dashboard's server, or upload a .zip |
 | php artisan migrate failed | The log shows Laravel's message (often the database settings in the `.env`); the running version stays |
-| Only `/` answers, other pages 404 (nginx) | Add Laravel's rewrite to the nginx site (see [Laravel](#laravel)) |
+| Only `/` answers, other pages 404 (nginx; Laravel Rust: health check HTTP 404) | Add Laravel's rewrite to the nginx site (see [Laravel](#laravel)) |
 | the agent file on the hosting is version 1.4.0 | Download a new agent file, put it in place of the old one, connect again |
 | Not connected / Hosting not answering | The agent file was deleted or renamed, or the hosting is down: upload a new agent file and connect again |

@@ -50,13 +50,11 @@ function tokenField(isNew, token) {
       <ol class="bullet-list">${tList('sites.form.github_token_steps').map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`;
 }
 
-const RUST = 'laravel-rust';
+const RUST = ['hosting-rust', 'laravel-rust'];
 const placeOf = (preset) => (preset.settings && preset.settings.deploy_mode === 'hosting' ? 'hosting' : 'server');
-/** Laravel Rust may be chosen at both places, but it always runs on the full server (aaPanel with the runner). */
-const runsOn = (form) => (form.elements.preset && form.elements.preset.value === RUST ? 'server' : form.elements.place.value);
 
 // the order of the cards; a preset that is not listed (a newer runner) comes last, with the runner's own label
-const KIND_ICONS = { 'hosting-laravel': 'layers', 'php-app': 'layers', [RUST]: 'zap', 'hosting-php': 'file', 'hosting-static': 'globe',
+const KIND_ICONS = { 'hosting-laravel': 'layers', 'hosting-rust': 'zap', 'php-app': 'layers', 'laravel-rust': 'zap', 'hosting-php': 'file', 'hosting-static': 'globe',
   static: 'globe', 'compose-build': 'package', 'compose-images': 'download', 'anemia-web': 'activity', 'rollout-manager': 'refresh' };
 
 /** One choice as cards (radio buttons); an option is [value, title, help, icon, place]. */
@@ -81,10 +79,9 @@ function kindField(presets) {
   const rank = (p) => (order.includes(p.id) ? order.indexOf(p.id) : order.length);
   const options = [...presets].sort((a, b) => rank(a) - rank(b)).map((p) => {
     const [title = p.label, help = ''] = tList('sites.form.kinds.' + p.id);
-    return [p.id, title, help, KIND_ICONS[p.id] || 'package', p.id === RUST ? 'any' : placeOf(p)];
+    return [p.id, title, help, KIND_ICONS[p.id] || 'package', placeOf(p)];
   });
-  return choices('preset', f('preset'), null, [...options, ['', f('preset_custom'), f('preset_custom_help'), 'settings', 'any']],
-    { step: 2, note: `<div class="box box--blue" data-preset-rust hidden>${icon('info')}<div>${f('preset_rust')}</div></div>` });
+  return choices('preset', f('preset'), null, [...options, ['', f('preset_custom'), f('preset_custom_help'), 'settings', 'any']], { step: 2 });
 }
 
 /** Versions uploaded in the dashboard (zip, rar ...), or the releases of a GitHub repository. */
@@ -131,7 +128,7 @@ export function siteFormHtml(site, presets, { isNew = false, token = null, serve
       <div class="form-two">
         <div data-place="server">${field('docroot_link', f('docroot_link'), s.docroot_link, { help: f('docroot_link_help'), mono: true })}</div>
         <div data-place="server">${field('docroot_target', f('docroot_target'), s.docroot_target, { help: f('docroot_target_help'), mono: true })}</div>
-        <div data-place="hosting">${select('hosting_app', f('hosting_app'), s.hosting_app || '', [['', f('hosting_app_plain')], ['laravel', f('hosting_app_laravel')]], f('hosting_app_help'))}</div>
+        <div data-place="hosting">${select('hosting_app', f('hosting_app'), s.hosting_app || '', [['', f('hosting_app_plain')], ['laravel', f('hosting_app_laravel')], ['rust', f('hosting_app_rust')]], f('hosting_app_help'))}</div>
         <div data-place="hosting">${field('hosting_target', f('hosting_target'), s.docroot_target || '.', { help: f('hosting_target_help'), mono: true })}</div>
         ${area('shared', f('shared'), s.shared, f('shared_help'))}
         <div data-place="server">${field('web_user', f('web_user'), s.web_user, { mono: true })}</div>
@@ -216,7 +213,7 @@ export function readSiteForm(form) {
   data.health_local = e.health_local.checked;
   if (e.preset && e.preset.value) data.preset = e.preset.value;
   if (e.server) data.server = e.server.value;
-  if (runsOn(form) === 'hosting') {                    // the hosting's agent knows the folder; no runner steps there
+  if (e.place.value === 'hosting') {                    // the hosting's agent knows the folder; no runner steps there
     data.deploy_mode = 'hosting';
     data.docroot_target = e.hosting_target.value.trim() || '.';
     SERVER_ONLY.forEach((name) => { delete data[name]; });
@@ -239,10 +236,11 @@ export function readSiteForm(form) {
  * release source. */
 function syncSections(form) {
   const e = form.elements;
-  const place = runsOn(form);
+  const place = e.place.value;
   const origin = originOf(form);
   form.querySelectorAll('[data-place]').forEach((el) => { el.hidden = el.dataset.place !== place; });
   if (e.preset && e.preset.value) form.querySelector('[data-own-mode]').hidden = true;      // the chosen kind sets it
+  if (e.preset) e.source.closest('.field').hidden = RUST.includes(e.preset.value);          // only the compiled program runs
   form.querySelectorAll('[data-origin]').forEach((el) => { el.hidden = el.dataset.origin !== origin; });
   form.querySelectorAll('[data-show-mode]').forEach((el) => { el.hidden = place !== 'server' || el.dataset.showMode !== e.deploy_mode.value; });
   form.querySelectorAll('[data-show-source]').forEach((el) => { el.hidden = el.dataset.showSource !== e.source.value; });
@@ -286,7 +284,6 @@ export function attachSiteForm(form, presets, { isNew = false, siteId = '', serv
       const plain = e.place.value === 'hosting' ? 'hosting-static' : 'static';      // "Other" starts from the plain kind
       const preset = presets.find((p) => p.id === (e.preset.value || plain));
       if (preset) fill(preset.settings);
-      form.querySelector('[data-preset-rust]').hidden = e.preset.value !== RUST;
       syncSections(form);
     };
     choosePlace = () => {                                // only the kinds of the chosen place
