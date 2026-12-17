@@ -41,7 +41,8 @@ function card(site, showServer) {
   return `<article class="site-card card">
     <header class="site-card__header">
       <div><h2><a href="#/sites/${esc(site.id)}">${esc(site.name)}</a></h2>
-        ${site.domain ? `<a class="site-card__domain" href="https://${esc(site.domain)}" target="_blank" rel="noopener">${esc(site.domain)}${icon('external-link')}</a>` : ''}</div>
+        ${site.domain ? `<a class="site-card__domain" href="https://${esc(site.domain)}" target="_blank" rel="noopener">${esc(site.domain)}${icon('external-link')}</a>` : ''}
+        <div class="small muted">ID: <code>${esc(site.id)}</code></div></div>
       ${healthBadge(site.health)}
     </header>
     <dl class="site-card__versions">

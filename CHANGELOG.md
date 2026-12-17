@@ -3,6 +3,11 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.7.1] — 2026-12-17
+
+### Changed
+- **Each card on the Sites page shows the id of its site** under the domain. The agent is unchanged (1.6.1).
+
 ## [1.7.0] — 2026-12-17
 
 ### Added
