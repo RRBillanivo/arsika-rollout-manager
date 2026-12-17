@@ -37,11 +37,12 @@ that runs all the time …) need a full server (VPS / VM with the runner) for th
 
 ## Connecting a site
 
-1. **Sites → Add site**: **Where the website runs: Hosting / VM** and **Project source: Upload zip / rar** or
-   **GitHub** (two buttons each). Choose a kind:
-   - *Hosting: static site or built files*: nothing is shared between versions, no database.
-   - *Hosting: PHP website*: `.env` is shared and holds the database settings.
-   - *Hosting: Laravel*: see [below](#laravel).
+1. **Sites → Add site**: choose **Hosting / VM**, then the card of what the site is built with, then where new versions
+   come from (**Upload zip / rar** or **GitHub**). The kinds:
+   - *Static website*: HTML, CSS, JS or built files; nothing is shared between versions, no database.
+   - *PHP website*: `.env` is shared and holds the database settings.
+   - *Laravel PHP*: see [below](#laravel).
+   - *Laravel Rust*: installed by the runner instead of the agent, see [SITES.md](SITES.md#laravel-rust).
 
    With GitHub, fill in the repository (with its read-only token for a private one); with Upload there is nothing
    to fill in: the versions are uploaded on the site page (zip, rar, 7z, tar.gz; see

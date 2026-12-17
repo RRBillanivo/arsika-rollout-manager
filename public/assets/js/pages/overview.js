@@ -16,7 +16,7 @@ function summary(sites) {
     <div class="stat"><span>${icon('server')}${s('total')}</span><b>${sites.length}</b></div>
     <div class="stat stat--normal"><span>${icon('check-circle')}${s('online')}</span><b>${online}</b></div>
     <div class="stat"><span>${icon('upload-cloud')}${s('updates')}</span><b>${updates}</b></div>
-    <div class="stat stat--problem"><span>${icon('alert')}${s('problems')}</span><b>${problems}</b></div></section>`;
+    <div class="stat ${problems ? 'stat--problem' : ''}"><span>${icon('alert')}${s('problems')}</span><b>${problems}</b></div></section>`;
 }
 
 export function serverBadge(server) {
@@ -53,7 +53,7 @@ function card(site, showServer) {
       ${showServer && site.server ? serverBadge(site.server) : ''}
       ${site.deploy_mode === 'compose' ? `<span class="badge badge--failed">${icon('layers')}Compose</span>` : ''}
       ${site.deploy_mode === 'hosting' ? `<span class="badge badge--failed">${icon('upload-cloud')}Hosting${site.hosting_app === 'laravel' ? ' · Laravel PHP' : ''}</span>` : ''}
-      ${site.rust ? `<span class="badge badge--failed">${icon('settings')}Laravel Rust</span>` : ''}
+      ${site.rust ? `<span class="badge badge--failed">${icon('zap')}Laravel Rust</span>` : ''}
       ${site.source === 'upload' ? `<span class="badge badge--admin">${icon('upload')}${t('sites.upload.badge')}</span>` : ''}
       ${site.state !== 'ready' ? stateBadge(site.state) : ''}
       ${services.map(([name, state]) => `<span class="badge ${state === 'active' ? 'badge--normal' : state === 'unknown' ? 'badge--failed' : 'badge--danger'}">${esc(name)}: ${esc(state)}</span>`).join('')}

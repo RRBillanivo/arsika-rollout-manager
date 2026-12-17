@@ -133,6 +133,7 @@ function markActiveMenu(route) {
 
 function renderHeader() {
   const user = app.user;
+  document.body.classList.toggle('signed-in', !!user);      // wide screens: the header becomes a sidebar
   const menu = document.getElementById('menu');
   menu.setAttribute('aria-label', t('common.menu.main'));
   menu.innerHTML = user ? MENU.map(([href, key, name]) => `<a href="#${href}" data-menu="${key}">${icon(name)}<span>${t('common.menu.' + key)}</span></a>`).join('') : '';

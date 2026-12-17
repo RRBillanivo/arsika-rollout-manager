@@ -38,7 +38,7 @@ function header(site) {
       <div class="badge-row">${site.server && !site.server.local ? serverBadge(site.server) : ''} ${stateBadge(site.state)} ${healthBadge(site.health)} ${versionPill(site.current_version, 'current')}
         ${site.deploy_mode === 'compose' ? `<span class="badge badge--failed">${icon('layers')}Docker Compose</span>` : ''}
         ${site.deploy_mode === 'hosting' ? `<span class="badge badge--server">${icon('upload-cloud')}Hosting${laravel(site) ? ' · Laravel PHP' : ''}</span>` : ''}
-        ${site.rust ? `<span class="badge badge--server">${icon('settings')}Laravel Rust</span>` : ''}
+        ${site.rust ? `<span class="badge badge--server">${icon('zap')}Laravel Rust</span>` : ''}
         ${uploaded(site) ? `<span class="badge badge--admin">${icon('upload')}${t('sites.upload.badge')}</span>` : ''}
         ${site.hosting && site.hosting.insecure ? `<span class="badge badge--yellow">${icon('alert')}${t('sites.hosting.insecure')}</span>` : ''}
         ${site.hosting && site.hosting.mode === 'pull' ? `<span class="badge badge--server" title="${esc(t('sites.hosting.pull_title'))}">${icon('refresh')}${t('sites.hosting.pull_badge')}</span>

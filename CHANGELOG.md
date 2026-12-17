@@ -3,6 +3,19 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.9.0] — 2026-12-17
+
+### Changed
+- **Adding a site asks one question at a time, with cards instead of a dropdown**: where the website runs, what it is
+  built with (only the kinds of that place: Laravel PHP, Laravel Rust, PHP website, static website … on a hosting; Laravel
+  PHP, Laravel Rust, static website, Docker Compose … on a full server), where new versions come from, and the site's
+  details. The kinds are named in the language of the dashboard. *How it runs* is only asked for *Other*.
+- *Laravel Rust* chosen under *Hosting / VM* no longer moves the choice above it to *Full server*; the runner still
+  installs it.
+- **New look of the whole dashboard**, light and dark: a sidebar with the menu on wide screens, new colours, the font
+  Plus Jakarta Sans (shipped with the dashboard, SIL Open Font License), calmer cards, buttons and badges, a new sign-in
+  page and logo. The agent is unchanged (1.6.1).
+
 ## [1.8.0] — 2026-12-17
 
 ### Added

@@ -9,3 +9,4 @@ bin/console text eol=lf
 # Images are binary
 *.png      binary
 *.jpg      binary
+*.woff2    binary

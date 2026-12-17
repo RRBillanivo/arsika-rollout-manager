@@ -24,7 +24,6 @@ export async function render(main, _params, app, isCurrent) {
   const form = main.querySelector('form');
   attachSiteForm(form, presets, { isNew: true, servers });
   attachPasswordToggles(form.querySelector('.form-confirm'));
-  form.elements.domain.focus();
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearErrors(form);

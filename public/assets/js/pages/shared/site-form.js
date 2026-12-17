@@ -1,6 +1,6 @@
-// Site settings form, used by "Add site" and the Settings tab of a site. Two choices first, as two buttons each: where
-// the site runs (a hosting or VM where one may only drop files: the PHP agent; or a full server with the runner) and
-// where its versions come from (archives uploaded in the dashboard: zip, rar ...; or GitHub releases, each site with its
+// Site settings form, used by "Add site" and the Settings tab of a site. Choices first, as cards: where the site runs (a
+// hosting or VM where one may only drop files: the PHP agent; or a full server with the runner), what kind of site it is
+// and where its versions come from (archives uploaded in the dashboard: zip, rar ...; or GitHub releases, each site with its
 // own read-only token: write-only here, kept by the runner, never shown again). With a preset, only the basics need
 // filling in; the folder layout, deployment steps, Docker Compose, health check and backups are under "Advanced".
 import { get, post } from '../../core/api.js';
@@ -50,28 +50,47 @@ function tokenField(isNew, token) {
       <ol class="bullet-list">${tList('sites.form.github_token_steps').map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`;
 }
 
-const RUST = 'laravel-rust';                              // offered at both places; choosing it moves the form to the full server
+const RUST = 'laravel-rust';
 const placeOf = (preset) => (preset.settings && preset.settings.deploy_mode === 'hosting' ? 'hosting' : 'server');
+/** Laravel Rust may be chosen at both places, but it always runs on the full server (aaPanel with the runner). */
+const runsOn = (form) => (form.elements.preset && form.elements.preset.value === RUST ? 'server' : form.elements.place.value);
 
-/** Two choices side by side (radio buttons that look like buttons); ``help`` holds one line per choice. */
-function segmented(name, label, value, options, help) {
-  return `<div class="field field--full"><span class="field__label">${label}</span>
-    <div class="segmented" role="radiogroup" aria-label="${esc(label)}">${options.map(([key, text, iconName]) => `<label>
-      <input type="radio" name="${name}" value="${esc(key)}" ${key === value ? 'checked' : ''}><span>${icon(iconName)}${esc(text)}</span></label>`).join('')}</div>
-    <span class="field__help">${help}</span></div>`;
+// the order of the cards; a preset that is not listed (a newer runner) comes last, with the runner's own label
+const KIND_ICONS = { 'hosting-laravel': 'layers', 'php-app': 'layers', [RUST]: 'zap', 'hosting-php': 'file', 'hosting-static': 'globe',
+  static: 'globe', 'compose-build': 'package', 'compose-images': 'download', 'anemia-web': 'activity', 'rollout-manager': 'refresh' };
+
+/** One choice as cards (radio buttons); an option is [value, title, help, icon, place]. */
+function choices(name, label, value, options, { step = '', iconName = '', note = '' } = {}) {
+  return `<fieldset class="section"><legend>${step ? `<span class="number">${step}</span>` : icon(iconName)}${label}</legend>
+    <div class="choices">${options.map(([key, title, help, optionIcon, place]) => `<label class="choice" ${place ? `data-for="${place}"` : ''}>
+      <input type="radio" name="${name}" value="${esc(key)}" ${key === value ? 'checked' : ''}>
+      <span class="choice__box"><span class="choice__icon">${icon(optionIcon)}</span><span><b>${esc(title)}</b><small>${esc(help)}</small></span></span></label>`).join('')}</div>
+    ${note}</fieldset>`;
 }
 
 /** Hosting / VM where one may only drop files (the PHP agent), or a full server (the runner on it). */
 function placeField(isNew, place) {
   if (!isNew) return `<input type="hidden" name="place" value="${esc(place)}">`;
-  return segmented('place', f('place'), place, [['hosting', f('place_hosting'), 'upload-cloud'], ['server', f('place_server'), 'server']],
-    `<span data-place="hosting">${f('place_hosting_help')}</span><span data-place="server">${f('place_server_help')}</span>`);
+  return choices('place', f('place'), place, [['hosting', f('place_hosting'), f('place_hosting_help'), 'upload-cloud'],
+    ['server', f('place_server'), f('place_server_help'), 'server']], { step: 1 });
+}
+
+/** The kinds of site (presets) of the chosen place. */
+function kindField(presets) {
+  const order = Object.keys(KIND_ICONS);
+  const rank = (p) => (order.includes(p.id) ? order.indexOf(p.id) : order.length);
+  const options = [...presets].sort((a, b) => rank(a) - rank(b)).map((p) => {
+    const [title = p.label, help = ''] = tList('sites.form.kinds.' + p.id);
+    return [p.id, title, help, KIND_ICONS[p.id] || 'package', p.id === RUST ? 'any' : placeOf(p)];
+  });
+  return choices('preset', f('preset'), null, [...options, ['', f('preset_custom'), f('preset_custom_help'), 'settings', 'any']],
+    { step: 2, note: `<div class="box box--blue" data-preset-rust hidden>${icon('info')}<div>${f('preset_rust')}</div></div>` });
 }
 
 /** Versions uploaded in the dashboard (zip, rar ...), or the releases of a GitHub repository. */
-function originField(origin) {
-  return segmented('origin', f('origin'), origin, [['upload', f('origin_upload'), 'upload'], ['github', f('origin_github'), 'github']],
-    `<span data-origin="upload">${f('origin_upload_help')}</span><span data-origin="github">${f('origin_github_help')}</span>`);
+function originField(origin, isNew) {
+  return choices('origin', f('origin'), origin, [['upload', f('origin_upload'), f('origin_upload_help'), 'upload'],
+    ['github', f('origin_github'), f('origin_github_help'), 'github']], isNew ? { step: 3 } : { iconName: 'package' });
 }
 
 const originOf = (form) => (form.querySelector('[name=origin]:checked') || {}).value || 'github';
@@ -81,21 +100,18 @@ export function siteFormHtml(site, presets, { isNew = false, token = null, serve
   const where = s.deploy_mode === 'hosting' ? 'hosting' : (isNew ? place : 'server');
   const origin = s.source === 'upload' || (isNew && !s.source) ? 'upload' : 'github';
   return `
+  ${placeField(isNew, where)}
+  ${isNew ? kindField(presets) : ''}
+  ${originField(origin, isNew)}
   <fieldset class="section">
-    <legend>${icon('server')}${f('basics')}</legend>
+    <legend>${isNew ? '<span class="number">4</span>' : icon('server')}${f('basics')}</legend>
     <div class="form-two">
-      ${placeField(isNew, where)}
-      ${originField(origin)}
       ${isNew ? `<div class="field--full" data-place="server">${serverField(servers, server)}</div>` : ''}
-      ${isNew ? `<label class="field field--full"><span class="field__label">${f('preset')}</span>
-        <select name="preset">${presets.map((p) => `<option value="${esc(p.id)}" data-for="${placeOf(p)}">${esc(p.label)}</option>`).join('')}<option value="" data-for="any">${f('preset_custom')}</option></select>
-        <span class="field__help">${f('preset_help')}</span>
-        <span class="field__help field__help--warning" data-preset-rust hidden>${f('preset_rust')}</span></label>` : ''}
       ${field('domain', f('domain'), s.domain, { help: f('domain_help'), placeholder: 'example.com' })}
       ${field('name', f('name'), s.name, { placeholder: 'Example' })}
       ${isNew ? field('site_id', f('id'), s.id, { help: f('id_help'), placeholder: 'example', mono: true, attrs: 'data-1p-ignore data-lpignore="true" data-form-type="other"' }) : ''}
       <div class="field--full" data-place="server">${field('path', f('path'), s.path, { help: f('path_help'), placeholder: '/var/www/example.com', mono: true, wide: true })}</div>
-      <div data-place="server">${select('deploy_mode', f('deploy_mode'), s.deploy_mode === 'compose' ? 'compose' : 'files', [['files', f('deploy_mode_files')], ['compose', f('deploy_mode_compose')]], f('deploy_mode_help'))}</div>
+      <div data-place="server" data-own-mode>${select('deploy_mode', f('deploy_mode'), s.deploy_mode === 'compose' ? 'compose' : 'files', [['files', f('deploy_mode_files')], ['compose', f('deploy_mode_compose')]], f('deploy_mode_help'))}</div>
       <div class="form-two field--full" data-origin="github">
       ${select('source', f('source'), s.source === 'source' ? 'source' : 'asset', [['asset', f('source_asset')], ['source', f('source_source')]], f('source_help'))}
       <label class="field field--full"><span class="field__label">${f('repo')}</span>
@@ -200,7 +216,7 @@ export function readSiteForm(form) {
   data.health_local = e.health_local.checked;
   if (e.preset && e.preset.value) data.preset = e.preset.value;
   if (e.server) data.server = e.server.value;
-  if (e.place.value === 'hosting') {                    // the hosting's agent knows the folder; no runner steps there
+  if (runsOn(form) === 'hosting') {                    // the hosting's agent knows the folder; no runner steps there
     data.deploy_mode = 'hosting';
     data.docroot_target = e.hosting_target.value.trim() || '.';
     SERVER_ONLY.forEach((name) => { delete data[name]; });
@@ -223,9 +239,10 @@ export function readSiteForm(form) {
  * release source. */
 function syncSections(form) {
   const e = form.elements;
-  const place = e.place.value;
+  const place = runsOn(form);
   const origin = originOf(form);
   form.querySelectorAll('[data-place]').forEach((el) => { el.hidden = el.dataset.place !== place; });
+  if (e.preset && e.preset.value) form.querySelector('[data-own-mode]').hidden = true;      // the chosen kind sets it
   form.querySelectorAll('[data-origin]').forEach((el) => { el.hidden = el.dataset.origin !== origin; });
   form.querySelectorAll('[data-show-mode]').forEach((el) => { el.hidden = place !== 'server' || el.dataset.showMode !== e.deploy_mode.value; });
   form.querySelectorAll('[data-show-source]').forEach((el) => { el.hidden = el.dataset.showSource !== e.source.value; });
@@ -255,33 +272,30 @@ export function attachSiteForm(form, presets, { isNew = false, siteId = '', serv
     syncSections(form);
   };
   let choosePlace = () => {};
-  form.addEventListener('change', (event) => {            // the two-button choices are radio groups: one listener for all
+  let apply = () => {};
+  form.addEventListener('change', (event) => {            // the cards are radio groups: one listener for all
     const name = event.target.name;
     if (name === 'place') choosePlace();
+    else if (name === 'preset') apply();
     else if (['origin', 'source', 'deploy_mode'].includes(name)) syncSections(form);
   });
   syncSections(form);
   let suggestPath = () => {};
   if (isNew) {
-    const apply = () => {
-      const preset = presets.find((p) => p.id === e.preset.value);
-      if (preset) {
-        e.place.value = placeOf(preset);
-        fill(preset.settings);
-      }
+    apply = () => {
+      const plain = e.place.value === 'hosting' ? 'hosting-static' : 'static';      // "Other" starts from the plain kind
+      const preset = presets.find((p) => p.id === (e.preset.value || plain));
+      if (preset) fill(preset.settings);
       form.querySelector('[data-preset-rust]').hidden = e.preset.value !== RUST;
-      showPresets();
       syncSections(form);
     };
-    const fits = (o) => o.dataset.for === e.place.value || o.dataset.for === 'any';
-    const showPresets = () => [...e.preset.options].forEach((o) => { o.hidden = !fits(o) && o.value !== RUST; });
-    choosePlace = () => {                                // only the presets of the chosen place
-      if (e.preset.selectedOptions[0] && !fits(e.preset.selectedOptions[0])) {
-        e.preset.value = ([...e.preset.options].find((o) => fits(o) && o.value) || e.preset.options[0]).value;
-      }
+    choosePlace = () => {                                // only the kinds of the chosen place
+      const cards = [...form.querySelectorAll('.choice[data-for]')];
+      cards.forEach((card) => { card.hidden = card.dataset.for !== e.place.value && card.dataset.for !== 'any'; });
+      const shown = cards.filter((card) => !card.hidden).map((card) => card.querySelector('input'));
+      if (!shown.some((input) => input.checked)) shown[0].checked = true;
       apply();
     };
-    e.preset.addEventListener('change', apply);
     choosePlace();
     if (e.server) {
       e.server.addEventListener('change', async () => {

@@ -17,25 +17,26 @@
 
 ## Adding a site
 
-**Sites → Add site**: first two choices, two buttons each: **where the website runs**, a *hosting / VM* where you only
-drop files (a PHP agent file, see [HOSTING.md](HOSTING.md)) or a *full server* (VPS / VM with the runner), and **the
-project source**, *Upload zip / rar* (see [Uploaded versions](#uploaded-versions)) or *GitHub*. Then the server (when
-the dashboard controls more than one) and the kind of site:
+**Sites → Add site** asks three questions, each answered by choosing a card: **where the website runs**, a *hosting /
+VM* where you only drop files (a PHP agent file, see [HOSTING.md](HOSTING.md)) or a *full server* (VPS / VM with the
+runner); **what it is built with** (only the kinds of that place are shown); and **where new versions come from**,
+*Upload zip / rar* (see [Uploaded versions](#uploaded-versions)) or *GitHub*. The kinds and what they set:
 
-| Preset | Runs as | Source | Shared | Document root | Hooks / health check |
+| Kind | Runs as | Source | Shared | Document root | Hooks / health check |
 |---|---|---|---|---|---|
 | Anemia Web 3.x | files | asset `anemia_web_v*.zip` | `.env`, `storage/` | `public` → `current/public` | `preset:anemia-web` (Python environment, `db:check`, model self-test; systemd unit `anemia-engine`); `https://{domain}/api/v1/app` contains `"version":"{version}"` |
-| PHP application | files | asset | `.env`, `storage/` | `public` → `current/public` | `https://{domain}/` |
+| Laravel PHP / PHP application | files | asset | `.env`, `storage/` | `public` → `current/public` | `https://{domain}/` |
 | Static site | files | asset | – | `public` → `current` | `https://{domain}/` |
 | Laravel Rust | files | asset with the compiled program | `.env`, `storage/` | `public` → `current/public` | `preset:laravel-rust` (`migrate --force`; systemd unit `laravel-rust-<site>`, see [below](#laravel-rust)); `http://{domain}/up` checked on this server |
 | Docker Compose: build | compose | source code | `.env` | – | images built from the release; `https://{domain}/` |
 | Docker Compose: images | compose | source code | `.env` | – | images pulled from a registry; `https://{domain}/` |
 | Hosting: static site or built files | hosting | asset | – | release folder `.` or e.g. `dist` | no database |
 | Hosting: PHP website | hosting | asset | `.env` | release folder `.` | database changes from `database/migrations/*.sql` |
-| Hosting: Laravel | hosting | asset (or upload) | `.env`, `storage/` outside the website folder | release folder `public` | `php artisan migrate` inside PHP; `{site_url}/` |
+| Hosting: Laravel PHP | hosting | asset (or upload) | `.env`, `storage/` outside the website folder | release folder `public` | `php artisan migrate` inside PHP; `{site_url}/` |
 | Arsika Rollout Manager (this dashboard) | files | asset `arsika-rollout-manager-v*.zip` | `.env`, `storage/` | `public` → `current/public` | `preset:rollout-manager` (see [below](#arsika-rollout-manager-itself)); `http://{domain}/api/v1/app` checked on this server |
 
-Then fill in the domain (a folder in the server's site folder is suggested), the repository (`owner/name`) and, for a
+Then choose the server (when the dashboard controls more than one) and fill in the domain (a folder in the server's
+site folder is suggested), the repository (`owner/name`) and, for a
 zip asset, the file name pattern. For a private repository, paste the site's own **GitHub token**: a fine-grained token
 with access to that repository only and the permission Contents: Read-only (a public repository needs none). **Check
 access** confirms that the runner of the chosen server can read the releases with it. The token is stored by that
@@ -189,8 +190,8 @@ jobs:
 
 1. In the panel, a web site for the domain (aaPanel: PHP *Static*) with SSL, and a database unless the application uses
    SQLite. aaPanel's default pages (`index.html`, `404.html`, `502.html`) may stay in the folder.
-2. Add site → **Laravel Rust** (listed under both places; it belongs to a *full server*, so choosing it moves the form
-   there), the repository, asset pattern `app-v*.zip`.
+2. Add site → **Laravel Rust** (listed under both places; the runner of the server installs it either way), the
+   repository, asset pattern `app-v*.zip`.
 3. On the site page, **Edit .env**. Before there is one, the editor offers the repository's `.env.example` of the newest
    release (or a short template) with production values, a new `APP_KEY`, `APP_URL` (the site's domain: in production
    other hosts get 400) and `SERVER_PORT` (a free port from 8001). Fill in `DATABASE_URL`

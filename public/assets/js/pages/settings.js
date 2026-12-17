@@ -39,7 +39,7 @@ export async function render(main, _params, app, isCurrent) {
         <p class="small muted">${s('runner.roots')}: <span class="mono">${(runner.site_roots || []).map(esc).join(', ')}</span></p>`
       : `<div class="box box--red">${icon('alert')}<div><b>${s('runner.down')}</b> ${esc(runnerError ? runnerError.message : (data && data.runner_error) || '')}</div></div>`}
       ${runner ? `<p class="small muted">${s('runner.tokens', { n: runner.github_tokens || 0, sites: runner.sites || 0 })}</p>` : ''}
-      <p class="small"><a href="#/servers">${icon('server')}${s('runner.servers')}</a></p>
+      <p><a class="more-link" href="#/servers">${icon('server')}${s('runner.servers')}</a></p>
     </section>
   </div>
   <div class="stack">
