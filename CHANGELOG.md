@@ -3,6 +3,12 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.3] — 2026-12-17
+
+### Fixed
+- Saving the `.env` of a Laravel Rust site without an `APP_KEY` creates one, as for Laravel PHP. Without it the program
+  started and passed its health check, but every page was an error (*no application encryption key*).
+
 ## [1.10.2] — 2026-12-17
 
 ### Changed

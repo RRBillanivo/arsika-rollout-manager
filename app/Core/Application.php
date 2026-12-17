@@ -19,7 +19,7 @@ use Throwable;
  */
 final class Application
 {
-    const VERSION = '1.10.2';
+    const VERSION = '1.10.3';
 
     /** @var self|null */
     private static $instance = null;

@@ -112,6 +112,16 @@ def join_url(text):
     return _replace(_replace(text, ("DATABASE_URL",), []), DB_KEYS, ["DATABASE_URL=" + url])
 
 
+def new_key():
+    return '"base64:%s"' % base64.b64encode(os.urandom(32)).decode()
+
+
+def file_text(text):
+    """What is saved: the database as DATABASE_URL, and an APP_KEY when there is none (without it every page is an error)."""
+    text = join_url(text)
+    return text if parse_env(text).get("APP_KEY") else set_env(text, {"APP_KEY": new_key()})
+
+
 def env_path(site):
     return os.path.join(layout(site)["shared"], ".env")
 
@@ -162,7 +172,7 @@ def env_template(site, sites, github):
         except GitHubError:                # no .env.example, or GitHub does not answer: the short template
             pass
     text = text.replace("\r\n", "\n") if text.strip() else TEMPLATE
-    values = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": '"base64:%s"' % base64.b64encode(os.urandom(32)).decode()}
+    values = {"APP_ENV": "production", "APP_DEBUG": "false", "APP_KEY": new_key()}
     if sites is None:
         text = re.sub(r"^(# .*port.*\n)?SERVER_(HOST|PORT)=.*\n", "", text, flags=re.M | re.I)
     else:
@@ -203,7 +213,7 @@ def public(site):
 
 
 def env_write(site, content):
-    content = join_url(content)
+    content = file_text(content)
     if len(content.encode("utf-8")) > ENV_LIMIT or "\x00" in content:
         raise DeployError("the .env is too large or not a text file")
     env_text(site)                                                   # refuses a link

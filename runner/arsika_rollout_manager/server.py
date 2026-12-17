@@ -584,7 +584,7 @@ class Api(object):
             raise ApiError(409, "busy", "a job of this site is queued or running")
         if on_hosting:
             content = data.get("content")
-            result = self.hosting.env_write(record, rust.join_url(content) if program else content)
+            result = self.hosting.env_write(record, rust.file_text(content) if program else content)
             self.hosting.forget_cache(record)
         else:
             rust.env_write(record, data.get("content"))

@@ -2565,10 +2565,10 @@ class RustHostingTest(UploadMixin, unittest.TestCase):
         self.assertEqual((env["rust"], env["where"]), (True, "dashboard"))
         self.assertIn("APP_NAME=Kas\nAPP_ENV=production\nAPP_URL=https://kas.example.com\n", env["template"])
         self.assertNotIn("SERVER_PORT", env["template"])                               # the agent chooses the port
-        database = "DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas\nDB_USERNAME=kas\nDB_PASSWORD=a@b\n"
+        database = "APP_KEY=k\nDB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas\nDB_USERNAME=kas\nDB_PASSWORD=a@b\n"
         self.call("PUT", "/v1/sites/kas/env", {"content": database})
         with open(self.config.state_path("env", "kas.env")) as f:
-            self.assertEqual(f.read(), "DB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:a%40b@127.0.0.1:3306/kas\n")
+            self.assertEqual(f.read(), "APP_KEY=k\nDB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:a%40b@127.0.0.1:3306/kas\n")
         self.assertEqual(self.call("GET", "/v1/sites/kas/env")["content"], database)
         self.call("PUT", "/v1/sites/kas/env", {"content": "APP_NAME=Kas\nAPP_URL=http://127.0.0.1:%d\n" % self.port})
         agent = self.call("POST", "/v1/sites/kas/agent-file", {"dashboard": "https://dash.example.com"})
@@ -2836,19 +2836,19 @@ class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
         key = re.search(r'^APP_KEY="base64:(.+)"$', env["template"], re.M).group(1)
         self.assertEqual(len(base64.b64decode(key)), 32)
 
-        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "SERVER_PORT=8001\r\nA=1", "actor": "boss"})
+        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "APP_KEY=k\r\nSERVER_PORT=8001\r\nA=1", "actor": "boss"})
         self.assertEqual(saved, {"where": "server", "saved": True, "job": None})          # nothing runs yet
         with open(os.path.join(self.path, "shared", ".env"), newline="") as f:
-            self.assertEqual(f.read().replace("\r\n", "\n"), "SERVER_PORT=8001\nA=1\n")
+            self.assertEqual(f.read().replace("\r\n", "\n"), "APP_KEY=k\nSERVER_PORT=8001\nA=1\n")
         self.assertEqual(self.call("GET", "/v1/sites/kas")["env"], {"file": ".env", "on_server": True, "port": "8001"})
 
         self.wait_job(self.call("POST", "/v1/sites/kas/jobs", {"type": "deploy", "version": "1.0.0"}))
-        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "SERVER_PORT=8001\nA=2\n", "actor": "boss"})
+        saved = self.call("PUT", "/v1/sites/kas/env", {"content": "APP_KEY=k\nSERVER_PORT=8001\nA=2\n", "actor": "boss"})
         job = self.wait_job({"id": saved["job"]})
         self.assertEqual((job["type"], job["actor"], job["message"]), ("restart", "boss", "restarted with the new .env"))
         self.assertEqual(self.phases(), ["build", "activate", "activate"])
         env = self.call("GET", "/v1/sites/kas/env")
-        self.assertEqual((env["exists"], env["where"], env["content"].replace("\r\n", "\n")), (True, "server", "SERVER_PORT=8001\nA=2\n"))
+        self.assertEqual((env["exists"], env["where"], env["content"].replace("\r\n", "\n")), (True, "server", "APP_KEY=k\nSERVER_PORT=8001\nA=2\n"))
         self.assertTrue(os.path.exists(os.path.join(self.path, "index.html")))             # the panel's files stay
 
         self.add("second", "second.example.com")                           # its folder is not there yet
@@ -2861,14 +2861,21 @@ class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
 
     def test_database_lines_like_laravel_php(self):
         self.add("kas", "kas.example.com")
-        env = "A=1\nDB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas_db\nDB_USERNAME=kas\nDB_PASSWORD=p@s:s/w#r$d%40 'x\nB=2\n"
+        env = "APP_KEY=k\nA=1\nDB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas_db\nDB_USERNAME=kas\nDB_PASSWORD=p@s:s/w#r$d%40 'x\nB=2\n"
         self.call("PUT", "/v1/sites/kas/env", {"content": env.replace("\n", "\r\n")})
         with open(os.path.join(self.path, "shared", ".env")) as f:             # what the program reads
-            self.assertEqual(f.read(), "A=1\nDB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:p%40s%3As%2Fw%23r%24d%2540%20%27x@127.0.0.1:3306/kas_db\nB=2\n")
+            self.assertEqual(f.read(), "APP_KEY=k\nA=1\nDB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:p%40s%3As%2Fw%23r%24d%2540%20%27x@127.0.0.1:3306/kas_db\nB=2\n")
         self.assertEqual(self.call("GET", "/v1/sites/kas/env")["content"], env)
         for lines in ("DATABASE_URL=mysql://a@b/c\nDB_DATABASE=kas\nDB_CONNECTION=mysql", "DB_CONNECTION=oracle\nDB_DATABASE=kas",
                       "DB_CONNECTION=mysql\nDB_DATABASE=kas\nDB_HOST=a/b", "DB_CONNECTION=mysql\nDB_DATABASE=kas\nDB_PORT=x"):
             self.call("PUT", "/v1/sites/kas/env", {"content": lines}, expect=422)
+
+        for without in ("APP_KEY=\nA=1\n", "A=1\n"):                           # a new key when there is none, then always the same
+            self.call("PUT", "/v1/sites/kas/env", {"content": without})
+            saved = self.call("GET", "/v1/sites/kas/env")["content"]
+            self.assertRegex(saved, r'^APP_KEY="base64:[A-Za-z0-9+/]{43}="\nA=1\n$')
+            self.call("PUT", "/v1/sites/kas/env", {"content": saved})
+            self.assertEqual(self.call("GET", "/v1/sites/kas/env")["content"], saved)
 
         split, join = rust_module.split_url, rust_module.join_url
         for password in ("", "plain", "a b", " edge ", 'q"uo\\te', '"all"', "a #b", "ü+&=?", "${APP_KEY}"):
