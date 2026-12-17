@@ -1054,7 +1054,15 @@ class Hosting(object):
                 self.laravel_prepare(site, client, version, adopt, log)
             self.laravel_migrate(site, client, version, mode, log)
         elif rust:                                                   # always: the program runs only those that are missing
-            self.rust_prepare(site, client, version, log)
+            try:
+                self.rust_prepare(site, client, version, log)
+            except AgentError as e:
+                if e.code != "no_program" or not on_hosting or again:
+                    raise
+                # unpacked while the site had another kind or release source: replace it with the zip of the release
+                log.line("the copy of %s on the hosting has no program; uploading the release again" % version)
+                self.upload_release(site, client, version, log, info)
+                self.rust_prepare(site, client, version, log)
             log.step("Run the database migrations of %s (migrate --force)" % version)
             self.rust_run(site, client, version, log, task=True)
         else:

@@ -25,7 +25,7 @@
  * Delete this file to disconnect the site.
  */
 
-const RA_VERSION = '1.7.0';
+const RA_VERSION = '1.7.1';
 const RA_SITE = '__RA_SITE__';
 const RA_DASHBOARD = '__RA_DASHBOARD__';
 const RA_PAIRING_KEY = '__RA_PAIRING_KEY__';
@@ -2625,7 +2625,8 @@ list($ra_status, $ra_type, $ra_bytes) = ra_handle([
     'uri' => (string)($_SERVER['REQUEST_URI'] ?? ''), 'ts' => (int)($_SERVER['HTTP_X_ROLLOUT_TIMESTAMP'] ?? 0),
     'nonce' => (string)($_SERVER['HTTP_X_ROLLOUT_NONCE'] ?? ''), 'signature' => (string)($_SERVER['HTTP_X_ROLLOUT_SIGNATURE'] ?? ''),
 ], (string)file_get_contents('php://input'), $_GET);
-http_response_code($ra_status);
+// a web server may put its own page in place of these answers (aaPanel's nginx: 404, 502); the runner reads the code in the body
+http_response_code(in_array($ra_status, [403, 404, 500, 502, 503], true) ? 422 : $ra_status);
 header('Content-Type: ' . $ra_type);
 header('Cache-Control: no-store');
 if ($ra_type === 'application/octet-stream') {

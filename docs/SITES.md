@@ -199,9 +199,12 @@ jobs:
 2. Add site → **Full server** → **Laravel Rust**, the repository, asset pattern `app-v*.zip`.
 3. On the site page, **Edit .env**. Before there is one, the editor offers the repository's `.env.example` of the newest
    release (or a short template) with production values, a new `APP_KEY`, `APP_URL` (the site's domain: in production
-   other hosts get 400) and `SERVER_PORT` (a free port from 8001). Fill in `DATABASE_URL`
-   (`mariadb://user:password@127.0.0.1:3306/name` with special characters of the password percent-encoded,
-   `postgres://…`, or `sqlite://storage/app/database.sqlite?mode=rwc`) and what else the application needs. It is saved
+   other hosts get 400) and `SERVER_PORT` (a free port from 8001). Fill in `DB_DATABASE`,
+   `DB_USERNAME` and `DB_PASSWORD` as for Laravel PHP, the password as it is, and what else the application needs.
+   Laravel Rust reads only `DATABASE_URL`, so the dashboard saves the lines as
+   `DATABASE_URL=mariadb://user:password@127.0.0.1:3306/name` (special characters percent-encoded) and shows them as
+   lines again. Write `DATABASE_URL` yourself for SQLite (`sqlite://storage/app/database.sqlite?mode=rwc`) or a URL with
+   options. The file is saved
    as `shared/.env`, readable by the web server user only; saving it for a live site restarts the application (job
    *Restart application*, with its health check).
    It is refused while visitors can open files of the site's folder: then set the reverse proxy (next step) first.

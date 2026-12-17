@@ -200,6 +200,9 @@ visitor ── web server ──> index.php (written by the agent) ── 127.0.
   `X-Forwarded-Proto`; uploads are limited by `upload_max_filesize` and `post_max_size`. No reverse proxy and no Running
   directory. In the application: `middleware.trust_proxies(["127.0.0.1"])` in `src/app.rs`.
 - With nginx the site needs Laravel's rewrite (aaPanel: **Site → URL rewrite → laravel5**), as for Laravel PHP.
+- The database in **Edit .env** is written as for Laravel PHP (`DB_HOST`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`); it is
+  saved as `DATABASE_URL`, the only one Laravel Rust reads ([SITES.md](SITES.md#laravel-rust)). In a file edited outside
+  the dashboard, write `DATABASE_URL`.
 - The port is chosen by the agent (8001 to 8900, only on 127.0.0.1) and given to the program; `SERVER_HOST` and
   `SERVER_PORT` in the `.env` are not used.
 - `APP_URL` must be the address visitors open (scheme too): in production the program answers other hosts with 400.

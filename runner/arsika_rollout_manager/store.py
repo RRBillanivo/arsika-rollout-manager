@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 
-from .sites import DEFAULTS
+from .sites import DEFAULTS, keep_rust
 from .util import now
 
 SCHEMA = """
@@ -108,6 +108,7 @@ class Store(object):
     def _site(row):
         site = dict(DEFAULTS)                                        # settings added by later versions get their default
         site.update(json.loads(row["config"]))
+        keep_rust(site)
         site.update(id=row["id"], created_at=row["created_at"], updated_at=row["updated_at"])
         return site
 

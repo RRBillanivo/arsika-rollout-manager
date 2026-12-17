@@ -76,7 +76,7 @@ from arsika_rollout_manager import system  # noqa: E402
 from arsika_rollout_manager.store import Store  # noqa: E402
 from arsika_rollout_manager.uploads import (UploadError, excluded, php_satisfies, suggest_version,  # noqa: E402
                                             unpack_with_tool)
-from arsika_rollout_manager.util import certificate_pin  # noqa: E402
+from arsika_rollout_manager.util import certificate_pin, parse_env  # noqa: E402
 from arsika_rollout_manager.worker import Worker  # noqa: E402
 
 SHELL = os.environ.get("ROLLOUT_TEST_SHELL") or shutil.which("bash") or "/bin/bash"
@@ -1149,7 +1149,7 @@ class HostingTest(unittest.TestCase):
         client = AgentClient(self.agent_url(), secret)
         with self.assertRaises(AgentError) as error:
             client.call("download", {"path": "state.php"})
-        self.assertEqual(error.exception.status, 403)
+        self.assertEqual((error.exception.status, error.exception.code), (422, "forbidden"))
         job = self.job("deploy", "1.3.0", params={"backup": False}, expect="failed")          # ../evil.txt in the archive
         self.assertIn("unsafe path", job["message"])
         self.assertFalse(os.path.exists(os.path.join(self.home, "evil.txt")))
@@ -2556,10 +2556,20 @@ class RustHostingTest(UploadMixin, unittest.TestCase):
         site = self.call("POST", "/v1/sites", {"preset": "hosting-rust", "id": "kas", "repo": "o/kas", "domain": "kas.example.com",
                                                "asset_pattern": "app-v*.zip"})
         self.assertEqual((site["state"], site["hosting_app"], site["rust"]), ("unpaired", "rust", False))
+        stale = self.call("PUT", "/v1/sites/kas", {"hosting_app": ""})                  # a page from before 1.10.0
+        self.assertEqual(stale["settings"]["hosting_app"], "rust")
+        php = self.call("PUT", "/v1/sites/kas", {"hosting_app": "laravel"})["settings"]
+        self.assertEqual((php["hosting_app"], php["docroot_target"]), ("laravel", "public"))
+        self.call("PUT", "/v1/sites/kas", {"hosting_app": "rust"})
         env = self.call("GET", "/v1/sites/kas/env")
         self.assertEqual((env["rust"], env["where"]), (True, "dashboard"))
         self.assertIn("APP_NAME=Kas\nAPP_ENV=production\nAPP_URL=https://kas.example.com\n", env["template"])
         self.assertNotIn("SERVER_PORT", env["template"])                               # the agent chooses the port
+        database = "DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas\nDB_USERNAME=kas\nDB_PASSWORD=a@b\n"
+        self.call("PUT", "/v1/sites/kas/env", {"content": database})
+        with open(self.config.state_path("env", "kas.env")) as f:
+            self.assertEqual(f.read(), "DB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:a%40b@127.0.0.1:3306/kas\n")
+        self.assertEqual(self.call("GET", "/v1/sites/kas/env")["content"], database)
         self.call("PUT", "/v1/sites/kas/env", {"content": "APP_NAME=Kas\nAPP_URL=http://127.0.0.1:%d\n" % self.port})
         agent = self.call("POST", "/v1/sites/kas/agent-file", {"dashboard": "https://dash.example.com"})
         with open(os.path.join(self.docroot, agent["filename"]), "w", encoding="utf-8", newline="\n") as f:
@@ -2632,7 +2642,24 @@ class RustHostingTest(UploadMixin, unittest.TestCase):
     def test_04_update_on_this_server(self):
         self.stop_script()                                                                          # e.g. the server restarted
         self.assertEqual(self.request("/up")[0].status, 503)
+        # saved as plain files by a form that did not know Laravel Rust, with the source code of 1.1.0 on the hosting
+        store, hosting = self.worker.store, self.worker.hosting
+        site = dict(store.site("kas"), hosting_app="", source="source", docroot_target=".")
+        self.github.publish_source("o/kas", "1.1.0", {"src/main.rs": "fn main() {}", "public/css/app.css": "source"})
+        source = self.github.repos["o/kas"].pop(0)                                                   # one release with both
+        next(r for r in self.github.repos["o/kas"] if r["tag_name"] == "v1.1.0")["zipball_url"] = source["zipball_url"]
+        client = hosting.client(site)
+        hosting.upload_release(site, client, "1.1.0", mock.Mock(), client.call("status", hosting.status_params(site)))
+        self.assertFalse(os.path.exists(self.data("releases", "1.1.0", "kas")))
+        store.save_site(dict(site, docroot_target="rollout-web"))
+        settings = self.call("GET", "/v1/sites/kas")["settings"]
+        self.assertEqual((settings["hosting_app"], settings["source"]), ("rust", "asset"))
+        with self.assertRaises(AgentError) as error:                                                 # no 404 that nginx replaces
+            client.call("activate", {"version": "9.9.9"})
+        self.assertEqual((error.exception.status, error.exception.code), (422, "no_release"))
+
         job = self.job("deploy", "1.1.0")
+        self.assertIn("has no program; uploading the release again", job["log"]["text"])
         self.assertIn("phase hosting", job["log"]["text"])                                           # started by this runner
         self.assertEqual(self.echo("/echo")["version"], "1.1.0")
         self.assertEqual(self.request("/css/app.css")[1], b"css 1.1.0")
@@ -2751,6 +2778,10 @@ class LaravelRustPresetTest(unittest.TestCase):
         self.assertNotEqual(code, 0)                                     # the fake program cannot run
 
 
+def settings_url(scheme, user, password):
+    return "%s://%s:%s@127.0.0.1:3306/kas" % (scheme, user, urllib.parse.quote(password, safe=""))
+
+
 class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
     """The .env of a Laravel Rust site is made and edited in the dashboard; the preset's hooks only write down their phase."""
 
@@ -2799,8 +2830,9 @@ class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
         self.assertFalse(env["exists"])
         lines = env["template"].splitlines()
         for line in ("APP_NAME=Kas", "APP_ENV=production", "APP_DEBUG=false", "APP_URL=https://kas.example.com", "ADMIN_EMAIL=",
-                     "DATABASE_URL=mariadb://USER:PASSWORD@127.0.0.1:3306/kas"):
+                     "DB_CONNECTION=mariadb", "DB_HOST=127.0.0.1", "DB_PORT=3306", "DB_DATABASE=kas", "DB_USERNAME=", "DB_PASSWORD="):
             self.assertIn(line, lines)
+        self.assertNotIn("DATABASE_URL", env["template"])
         key = re.search(r'^APP_KEY="base64:(.+)"$', env["template"], re.M).group(1)
         self.assertEqual(len(base64.b64decode(key)), 32)
 
@@ -2823,9 +2855,32 @@ class LaravelRustEnvTest(UploadMixin, unittest.TestCase):
         self.github.files.clear()                                          # no .env.example: the short template
         template = self.call("GET", "/v1/sites/second/env")["template"]
         self.assertNotRegex(template, r"(?m)^SERVER_PORT=(8001)?$")        # the port of the first site is taken
-        self.assertIn("DATABASE_URL=mariadb://USER:PASSWORD@127.0.0.1:3306/DATABASE", template)
+        self.assertIn("DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=\nDB_USERNAME=\nDB_PASSWORD=\n", template)
         self.call("PUT", "/v1/sites/second/env", {"content": "A=1"})
         self.assertEqual(self.call("GET", "/v1/sites/second")["state"], "empty")
+
+    def test_database_lines_like_laravel_php(self):
+        self.add("kas", "kas.example.com")
+        env = "A=1\nDB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=kas_db\nDB_USERNAME=kas\nDB_PASSWORD=p@s:s/w#r$d%40 'x\nB=2\n"
+        self.call("PUT", "/v1/sites/kas/env", {"content": env.replace("\n", "\r\n")})
+        with open(os.path.join(self.path, "shared", ".env")) as f:             # what the program reads
+            self.assertEqual(f.read(), "A=1\nDB_CONNECTION=mariadb\nDATABASE_URL=mariadb://kas:p%40s%3As%2Fw%23r%24d%2540%20%27x@127.0.0.1:3306/kas_db\nB=2\n")
+        self.assertEqual(self.call("GET", "/v1/sites/kas/env")["content"], env)
+        for lines in ("DATABASE_URL=mysql://a@b/c\nDB_DATABASE=kas\nDB_CONNECTION=mysql", "DB_CONNECTION=oracle\nDB_DATABASE=kas",
+                      "DB_CONNECTION=mysql\nDB_DATABASE=kas\nDB_HOST=a/b", "DB_CONNECTION=mysql\nDB_DATABASE=kas\nDB_PORT=x"):
+            self.call("PUT", "/v1/sites/kas/env", {"content": lines}, expect=422)
+
+        split, join = rust_module.split_url, rust_module.join_url
+        for password in ("", "plain", "a b", " edge ", 'q"uo\\te', '"all"', "a #b", "ü+&=?", "${APP_KEY}"):
+            shown = split("DATABASE_URL=" + settings_url("mariadb", "u", password))
+            self.assertEqual(parse_env(shown).get("DB_PASSWORD"), password)
+            self.assertEqual(settings_from_env(parse_env(join(shown)))["password"], password)
+        for kept in ("DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc\nDB_CONNECTION=sqlite\n", "DATABASE_URL=postgres://a:b@c/d?sslmode=require\n",
+                     "DB_CONNECTION=main\nDATABASE_URL=mysql://a:b@c/d\n", "DATABASE_URL=mysql://a:b@c:port/d\n", "DB_DATABASE=\nDATABASE_URL=\n"):
+            self.assertEqual((split(kept), join(kept)), (kept, kept))
+        self.assertEqual(split("# mysql:// for MySQL. Percent-encode the password.\nDATABASE_URL=postgres://a@[::1]/d\nDB_HOST=old\n"),
+                         "DB_CONNECTION=postgres\nDB_HOST=::1\nDB_PORT=5432\nDB_DATABASE=d\nDB_USERNAME=a\nDB_PASSWORD=\n")
+        self.assertIn("DATABASE_URL=postgres://a@[::1]:5432/d\n", join("DB_CONNECTION=pgsql\nDB_HOST=::1\nDB_DATABASE=d\nDB_USERNAME=a\n"))
 
     def test_a_linked_env_and_other_sites_are_refused(self):
         self.add("kas", "kas.example.com")

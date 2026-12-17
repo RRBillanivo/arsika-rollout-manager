@@ -276,7 +276,10 @@ export function attachSiteForm(form, presets, { isNew = false, siteId = '', serv
     const name = event.target.name;
     if (name === 'place') choosePlace();
     else if (name === 'preset') apply();
-    else if (['origin', 'source', 'deploy_mode', 'hosting_app', 'activate'].includes(name)) syncSections(form);
+    else if (['origin', 'source', 'deploy_mode', 'hosting_app', 'activate'].includes(name)) {
+      if (name === 'hosting_app') e.hosting_target.value = { laravel: 'public', rust: 'rollout-web' }[e.hosting_app.value] || '.';
+      syncSections(form);
+    }
   });
   syncSections(form);
   let suggestPath = () => {};

@@ -568,8 +568,10 @@ class Api(object):
             return rust.env_read(record, others, self.site_github(record))
         record = self.hosting_site(site)
         result = self.hosting.env_read(record)
-        if "template" in result and self.hosting.is_rust(record):
-            result["template"] = rust.env_template(record, None, self.site_github(record))
+        if self.hosting.is_rust(record):
+            result["content"] = rust.split_url(result["content"])
+            if "template" in result:
+                result["template"] = rust.env_template(record, None, self.site_github(record))
         return result
 
     def env_write(self, site, query, data):
@@ -581,7 +583,8 @@ class Api(object):
         if program and self.store.active_job(site):
             raise ApiError(409, "busy", "a job of this site is queued or running")
         if on_hosting:
-            result = self.hosting.env_write(record, data.get("content"))
+            content = data.get("content")
+            result = self.hosting.env_write(record, rust.join_url(content) if program else content)
             self.hosting.forget_cache(record)
         else:
             rust.env_write(record, data.get("content"))

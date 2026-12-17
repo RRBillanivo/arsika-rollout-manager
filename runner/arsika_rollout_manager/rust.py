@@ -2,13 +2,17 @@
 
 The program reads shared/.env (linked into the release that runs). Before there is one the editor gets a template: the
 .env.example of the newest GitHub release's tag, or a short one, with production values, a new APP_KEY, the site's
-domain and a free port. Saving it for a site that is live restarts the program (job "restart", see worker.py)."""
+domain and a free port. Saving it for a site that is live restarts the program (job "restart", see worker.py).
+
+Laravel Rust reads its database from DATABASE_URL only. The editor shows the lines of Laravel PHP instead (DB_HOST,
+DB_DATABASE ...), with the password as it is: split_url() on the way to the editor, join_url() when it is saved."""
 import base64
 import http.client
 import os
 import re
 import secrets
 import socket
+from urllib.parse import quote, unquote, urlsplit
 
 from .deploy import DeployError
 from .github import GitHubError
@@ -30,15 +34,82 @@ SERVER_PORT=
 
 LOG_CHANNEL=stderr
 
-# mariadb://, mysql:// or postgres://, or a file: sqlite://storage/app/database.sqlite?mode=rwc
 DB_CONNECTION=mariadb
-DATABASE_URL=mariadb://127.0.0.1:3306/DATABASE
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=
+DB_USERNAME=
+DB_PASSWORD=
 
 SESSION_DRIVER=database
 CACHE_STORE=database
 QUEUE_CONNECTION=sync
 """
-LOGIN = re.compile(r"^(\"?(?:mariadb|mysql|postgres(?:ql)?)://)(?:[^@/]*@)?")
+DB_KEYS = ("DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD")
+DRIVERS = {"mysql": ("mysql", "3306"), "mariadb": ("mariadb", "3306"), "postgres": ("postgres", "5432"),
+           "postgresql": ("postgres", "5432"), "pgsql": ("postgres", "5432")}       # DB_CONNECTION -> URL scheme, port
+DB_HOST = re.compile(r"^(?:[A-Za-z0-9._-]+|[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)$")
+
+
+def _replace(text, keys, block):
+    """The text with the lines of ``keys`` replaced by the lines ``block``, where the first of them was."""
+    out, done = [], False
+    for line in text.split("\n"):
+        if any(key in keys for key in parse_env(line)):
+            out += [] if done else block
+            done = True
+        else:
+            out.append(line)
+    return "\n".join(out if done else block + out)
+
+
+def _value(value):
+    plain = parse_env("A=" + value).get("A") == value
+    return value if plain else '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def split_url(text):
+    """DATABASE_URL as the DB_ lines of Laravel PHP. A URL that they cannot express (SQLite, with options, another
+    DB_CONNECTION) stays as it is."""
+    env = parse_env(text)
+    url = env.get("DATABASE_URL", "")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return text
+    driver = DRIVERS.get(parts.scheme)
+    if not driver or not parts.hostname or parts.query or parts.fragment or "${" in url \
+            or DRIVERS.get((env.get("DB_CONNECTION") or parts.scheme).lower()) != driver:
+        return text
+    values = (parts.hostname, str(port or driver[1]), unquote(parts.path[1:]), unquote(parts.username or ""), unquote(parts.password or ""))
+    block = [] if env.get("DB_CONNECTION") else ["DB_CONNECTION=" + parts.scheme]
+    text = _replace(text, ("DATABASE_URL",), block + ["%s=%s" % (key, _value(value)) for key, value in zip(DB_KEYS, values)]) \
+        if not any(key in env for key in DB_KEYS) else split_url(_replace(text, DB_KEYS, []))
+    return re.sub(r"^#[^=\n]*(?:mariadb|mysql|postgres)://[^=\n]*\n", "", text, flags=re.M)      # how to write the URL
+
+
+def join_url(text):
+    """The .env that the program reads: the DB_ lines of Laravel PHP as one DATABASE_URL (nothing to do without them)."""
+    text = str(text or "").replace("\r\n", "\n")
+    env = parse_env(text)
+    if not env.get("DB_DATABASE"):
+        return text
+    if env.get("DATABASE_URL"):
+        raise DeployError("the .env has DATABASE_URL and the lines DB_HOST, DB_DATABASE ...: keep one of the two")
+    driver = DRIVERS.get(env.get("DB_CONNECTION", "").lower())
+    if not driver:
+        raise DeployError("DB_CONNECTION must be mariadb, mysql or postgres (for another database write its DATABASE_URL "
+                          "instead of the lines DB_HOST, DB_DATABASE ...)")
+    host, port = env.get("DB_HOST") or "127.0.0.1", env.get("DB_PORT") or driver[1]
+    if not DB_HOST.match(host) or not (port.isdigit() and 0 < int(port) < 65536):
+        raise DeployError("DB_HOST must be a host name or an IP address and DB_PORT a number")
+    login = quote(env.get("DB_USERNAME", ""), safe="")
+    if env.get("DB_PASSWORD"):
+        login += ":" + quote(env["DB_PASSWORD"], safe="")
+    url = "%s://%s%s:%s/%s" % (driver[0], login + "@" if login else "", "[%s]" % host if ":" in host else host, port,
+                               quote(env["DB_DATABASE"], safe=""))
+    return _replace(_replace(text, ("DATABASE_URL",), []), DB_KEYS, ["DATABASE_URL=" + url])
 
 
 def env_path(site):
@@ -99,15 +170,15 @@ def env_template(site, sites, github):
     address = site_url(site) or ("https://" + site["domain"] if site.get("domain") else "")
     if address:
         values["APP_URL"] = address
-    url = re.search(r"^DATABASE_URL=(.*)$", text, re.M)
-    if url and LOGIN.match(url.group(1)):
-        values["DATABASE_URL"] = LOGIN.sub(r"\1USER:PASSWORD@", url.group(1))
+    text = split_url(text)
+    if "DB_DATABASE" in parse_env(text):
+        values.update(DB_USERNAME="", DB_PASSWORD="")                # the example's login is the developer's
     return set_env(text, values)
 
 
 def env_read(site, sites, github):
     text = env_text(site)
-    result = {"exists": text is not None, "content": text or "", "where": "server", "file": ".env", "rust": True}
+    result = {"exists": text is not None, "content": split_url(text or ""), "where": "server", "file": ".env", "rust": True}
     if text is None:
         result["template"] = env_template(site, sites, github)
     return result
@@ -132,7 +203,7 @@ def public(site):
 
 
 def env_write(site, content):
-    content = str(content or "").replace("\r\n", "\n")
+    content = join_url(content)
     if len(content.encode("utf-8")) > ENV_LIMIT or "\x00" in content:
         raise DeployError("the .env is too large or not a text file")
     env_text(site)                                                   # refuses a link

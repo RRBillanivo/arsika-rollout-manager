@@ -3,6 +3,20 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.2] — 2026-12-17
+
+### Changed
+- The `.env` of a Laravel Rust site is filled in like the one of Laravel PHP: `DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+  `DB_USERNAME`, `DB_PASSWORD`, the password as it is. Laravel Rust ignores these lines and reads only `DATABASE_URL`, so the
+  dashboard saves them as that URL (special characters encoded) and shows an existing URL as these lines.
+
+### Fixed
+- A Laravel Rust site on a hosting could be saved as plain files (a page opened before the update, or the kind changed in
+  the settings); its deployments then stopped at *Switch the website* with HTTP 404. Such a site is a Laravel Rust site
+  again, and a copy of the release without the program (the source code) is replaced with the zip.
+- The agent's error messages reach the job log on web servers that replace error pages (aaPanel's nginx showed only
+  *HTTP 404 instead of the agent*). Agent 1.7.1.
+
 ## [1.10.1] — 2026-12-17
 
 ### Fixed

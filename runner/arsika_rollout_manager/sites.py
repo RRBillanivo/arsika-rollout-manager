@@ -217,6 +217,16 @@ def is_rust(site):
     return site.get("deploy_mode", "files") == "files" and site.get("activate") == "preset:laravel-rust"
 
 
+def keep_rust(site):
+    """RUST_WEB is only made for Laravel Rust, so a hosting site that publishes it is one, also when a form that did not
+    know the kind saved it as plain files."""
+    if site.get("deploy_mode") == "hosting" and site.get("docroot_target") == RUST_WEB and not site.get("hosting_app"):
+        site["hosting_app"] = "rust"
+        if site.get("source") == "source":
+            site["source"] = "asset"                                  # the program is only in the zip
+    return site
+
+
 def release_pattern(site):
     """What to take from a release: the asset pattern, or SOURCE_ARCHIVE for the source code archive."""
     return SOURCE_ARCHIVE if site.get("source") == "source" else site.get("asset_pattern") or "*.zip"
@@ -342,9 +352,10 @@ def validate(data, site_roots, existing=None):
     site["hosting_app"] = str(site.get("hosting_app") or "").strip().lower()
     if site["hosting_app"] not in ("", "laravel", "rust"):
         errors["hosting_app"] = "Empty (plain files), laravel or rust."
+    keep_rust(site)
     if site["deploy_mode"] == "hosting":
         site["reload_php_fpm"], site["services"], site["build"], site["activate"] = False, [], "", ""
-        if site["hosting_app"] == "laravel" and site["docroot_target"] == ".":
+        if site["hosting_app"] == "laravel" and site["docroot_target"] in (".", RUST_WEB):
             site["docroot_target"] = "public"                        # only public/ goes into the website folder
         if site["hosting_app"] == "rust":
             site["docroot_target"] = RUST_WEB
