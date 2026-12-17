@@ -50,7 +50,6 @@ function tokenField(isNew, token) {
       <ol class="bullet-list">${tList('sites.form.github_token_steps').map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`;
 }
 
-const RUST = ['hosting-rust', 'laravel-rust'];
 const placeOf = (preset) => (preset.settings && preset.settings.deploy_mode === 'hosting' ? 'hosting' : 'server');
 
 // the order of the cards; a preset that is not listed (a newer runner) comes last, with the runner's own label
@@ -240,7 +239,9 @@ function syncSections(form) {
   const origin = originOf(form);
   form.querySelectorAll('[data-place]').forEach((el) => { el.hidden = el.dataset.place !== place; });
   if (e.preset && e.preset.value) form.querySelector('[data-own-mode]').hidden = true;      // the chosen kind sets it
-  if (e.preset) e.source.closest('.field').hidden = RUST.includes(e.preset.value);          // only the compiled program runs
+  const rust = place === 'hosting' ? e.hosting_app.value === 'rust' : e.activate.value.trim() === 'preset:laravel-rust';
+  e.source.closest('.field').hidden = rust;
+  if (rust) e.source.value = 'asset';                    // only the compiled program runs, never the source code
   form.querySelectorAll('[data-origin]').forEach((el) => { el.hidden = el.dataset.origin !== origin; });
   form.querySelectorAll('[data-show-mode]').forEach((el) => { el.hidden = place !== 'server' || el.dataset.showMode !== e.deploy_mode.value; });
   form.querySelectorAll('[data-show-source]').forEach((el) => { el.hidden = el.dataset.showSource !== e.source.value; });
@@ -275,7 +276,7 @@ export function attachSiteForm(form, presets, { isNew = false, siteId = '', serv
     const name = event.target.name;
     if (name === 'place') choosePlace();
     else if (name === 'preset') apply();
-    else if (['origin', 'source', 'deploy_mode'].includes(name)) syncSections(form);
+    else if (['origin', 'source', 'deploy_mode', 'hosting_app', 'activate'].includes(name)) syncSections(form);
   });
   syncSections(form);
   let suggestPath = () => {};

@@ -3,6 +3,12 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.1] — 2026-12-17
+
+### Fixed
+- The Settings tab of a Laravel Rust site still offered the source code of a release, which the runner refuses, with a
+  message that told to choose the source code. It is no longer offered, and the message says what to choose.
+
 ## [1.10.0] — 2026-12-17
 
 ### Added
