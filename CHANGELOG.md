@@ -3,6 +3,13 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.5] — 2026-12-21
+
+### Fixed
+- Deploying a GitHub release to a hosting could fail with *No such file or directory: …zip.download* when the
+  confirmation of the update was still downloading the same release: both wrote to one file and the first to finish
+  deleted it. Every download now has its own file and the finished zip is moved into place in one step.
+
 ## [1.10.4] — 2026-12-20
 
 ### Changed

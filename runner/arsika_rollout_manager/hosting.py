@@ -680,19 +680,19 @@ class Hosting(object):
             log.step("Download the source code of %s" % release["tag"])
         else:
             log.step("Download %s (%s)" % (asset["name"], human_size(asset["size"])))
-        download = archive + ".download" if self.is_laravel(site) else archive
+        # own file names per call: the confirmation of an update (plan) and the deploy job may download the same release
+        # at once, and one of them must not delete or overwrite the file the other is writing
+        part = "%s.%s.part" % (archive, secrets.token_hex(4))
+        download = part + ".download" if self.is_laravel(site) else part
         try:
             self.deployer.fetch(github, asset, download, log)
-            if download != archive:
-                self.complete_archive(site, download, archive, log)
-        except Exception:
-            for path in (download, archive):
+            if download != part:
+                self.complete_archive(site, download, part, log)
+            os.replace(part, archive)
+        finally:
+            for path in {download, part}:
                 if exists(path):
                     os.unlink(path)
-            raise
-        finally:
-            if download != archive and exists(download):
-                os.unlink(download)
         return archive
 
     def complete_archive(self, site, source, target, log):

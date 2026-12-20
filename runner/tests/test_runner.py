@@ -1187,6 +1187,31 @@ class HostingTest(unittest.TestCase):
         with open(os.path.join(docroot, "index.html"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "spa 2.0.0")
 
+    def test_09b_a_release_downloaded_twice_at_once(self):
+        # the confirmation of an update (plan) and the deploy job download the same release at the same time
+        hosting, site = self.worker.hosting, self.worker.store.site("shop")
+        archive = hosting.archive_path(site, "1.0.0")
+        if os.path.exists(archive):
+            os.unlink(archive)
+        fetch, targets = self.deployer.fetch, []
+
+        def fetch_twice(github, asset, target, log):
+            targets.append(target)
+            if len(targets) == 1:                                     # the other download starts and ends meanwhile
+                self.assertEqual(hosting.fetch_release(site, "1.0.0", log), archive)
+            return fetch(github, asset, target, log)
+
+        self.deployer.fetch = fetch_twice
+        try:
+            self.assertEqual(hosting.fetch_release(site, "1.0.0", hosting_module._Quiet()), archive)
+        finally:
+            self.deployer.fetch = fetch
+        self.assertEqual(len(set(targets + [archive])), 3)
+        with zipfile.ZipFile(archive) as z:
+            self.assertIsNone(z.testzip())
+        self.assertEqual([n for n in os.listdir(os.path.dirname(archive)) if ".part" in n], [])
+        os.unlink(archive)
+
     def test_10_removing_the_site_disconnects_the_agent(self):
         secret = self.config.secret_of("agent_secrets", "spa")
         url = self.call("GET", "/v1/sites/spa")["hosting"]["url"]
