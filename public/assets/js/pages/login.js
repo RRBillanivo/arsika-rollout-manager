@@ -17,7 +17,6 @@ export async function render(main, _params, app) {
         <input type="password" name="password" autocomplete="current-password" required></label>
       <div class="box box--red" data-form-error hidden></div>
       <button class="btn btn--primary btn--block btn--large" type="submit">${icon('log-in')}${t('auth.submit')}</button>
-      <p class="small muted">${t('auth.forgot')}</p>
     </form></section>`;
   const form = main.querySelector('form');
   attachPasswordToggles(form);

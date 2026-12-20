@@ -8,7 +8,6 @@ export default {
     username: 'Username',
     password: 'Kata sandi',
     submit: 'Masuk',
-    forgot: 'Lupa sandi? Jalankan di server: bash deploy/install.sh --admin-link',
     welcome: 'Selamat datang, {name}!',
   },
   en: {
@@ -19,7 +18,6 @@ export default {
     username: 'Username',
     password: 'Password',
     submit: 'Sign in',
-    forgot: 'Forgot the password? Run on the server: bash deploy/install.sh --admin-link',
     welcome: 'Welcome, {name}!',
   },
 };

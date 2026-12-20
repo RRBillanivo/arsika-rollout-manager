@@ -3,6 +3,12 @@
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org); every version
 has a git tag and a GitHub release with the upload archive (`arsika-rollout-manager-vX.Y.Z.zip`).
 
+## [1.10.4] — 2026-12-20
+
+### Changed
+- The sign-in page no longer shows the server command for a forgotten password; it is in the README and
+  [docs/INSTALL.md](docs/INSTALL.md) (`bash deploy/install.sh --admin-link`).
+
 ## [1.10.3] — 2026-12-17
 
 ### Fixed
